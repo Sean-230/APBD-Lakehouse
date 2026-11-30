@@ -29,7 +29,7 @@ from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.expressions import In
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-WAREHOUSE_DIR = ROOT_DIR / "warehouse"
+WAREHOUSE_DIR = Path(os.environ.get("WAREHOUSE_DIR") or (ROOT_DIR / "warehouse"))
 ICEBERG_DIR = WAREHOUSE_DIR / "iceberg"
 RAW_DIR = WAREHOUSE_DIR / "raw"
 CATALOG_DB = WAREHOUSE_DIR / "catalog.db"
@@ -1117,7 +1117,12 @@ def reset_warehouse() -> dict[str, Any]:
 
     with _WAREHOUSE_LOCK, _VECTOR_LOCK:
         if WAREHOUSE_DIR.exists():
-            shutil.rmtree(WAREHOUSE_DIR)
+            # Remove children instead of the mount directory itself (safe with Railway persistent volumes).
+            for child in list(WAREHOUSE_DIR.iterdir()):
+                if child.is_dir():
+                    shutil.rmtree(child)
+                else:
+                    child.unlink()
         get_catalog()
         return {"status": "reset", "message": "Warehouse Apache Iceberg dikosongkan kembali."}
 

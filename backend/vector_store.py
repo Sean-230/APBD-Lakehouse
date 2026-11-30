@@ -36,7 +36,8 @@ def _get_embedder() -> Any:
     if _EMBEDDER is None:
         from fastembed import TextEmbedding
 
-        _EMBEDDER = TextEmbedding(model_name=EMBED_MODEL_NAME)
+        cache_dir = os.environ.get("FASTEMBED_CACHE_PATH") or None
+        _EMBEDDER = TextEmbedding(model_name=EMBED_MODEL_NAME, cache_dir=cache_dir)
     return _EMBEDDER
 
 

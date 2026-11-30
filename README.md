@@ -122,12 +122,31 @@ npm run dev
 cd backend && .venv/bin/python -m unittest -v
 ```
 
+### Deploy: Vercel (Frontend) + Railway (Backend)
+
+Karena backend menyimpan tabel **Apache Iceberg** (`catalog.db` + Parquet), file upload mentah, dan vector store ONNX (`vectors.parquet`) ke disk lokal, deployment cloud memisahkan Next.js (Vercel) dan FastAPI (Railway + Persistent Volume):
+
+1. **Backend di Railway (`backend/`):**
+   - Buat project baru di Railway → **Deploy from GitHub repo** (`Sean-230/APBD-Lakehouse`).
+   - Di **Settings → Source**, set **Root Directory** ke `backend` (Railway otomatis memakai `backend/Dockerfile` & `backend/railway.json`).
+   - Di **Storage / Volumes**, attach Persistent Volume dengan mount path `/data`.
+   - Set **Variables**:
+     - `GEMINI_API_KEY`: API key Gemini Anda
+     - `GEMINI_MODEL`: `gemini-3.5-flash-lite` *(atau `gemini-3.8-flash`)*
+     - `WAREHOUSE_DIR`: `/data/warehouse`
+     - `FASTEMBED_CACHE_PATH`: `/data/models`
+     - `CORS_ORIGINS`: URL domain Vercel Anda (opsional, karena `/api/*` di-proxy oleh Next.js)
+   - Generate domain publik Railway (mis. `https://suralake-backend.up.railway.app`).
+2. **Frontend di Vercel (Root Repo):**
+   - Set Environment Variable **`BACKEND_URL`** = URL Railway Anda (tanpa `/` di akhir).
+   - **Redeploy** Vercel setelah mengubah `BACKEND_URL`, karena `next.config.ts` membaca `BACKEND_URL` di `rewrites()` saat build.
+
 ### Catatan untuk Docker / Server
-- Publikasikan **hanya port frontend**. Port backend `8000` tidak punya login, jadi jangan dibuka ke jaringan.
+- Publikasikan **hanya port frontend** bila dijalankan di host internal.
 - Di container frontend, set `BACKEND_URL` **saat build**, lalu build ulang image setelah memperbarui kode.
-- Belum ada login: jangan buka port frontend ke internet sebelum autentikasi ditambahkan.
-- Jalankan backend dengan **satu worker** uvicorn.
-- Index vector untuk ±10.000 baris butuh sekitar 2 menit dan 1,5 GB RAM di laptop; sediakan minimal 2 GB untuk container backend.
+- Belum ada login: pertimbangkan menambah autentikasi sebelum membuka `/panel` ke publik.
+- Jalankan backend dengan **satu worker** uvicorn (`--workers 1`).
+- Index vector untuk ±10.000 baris butuh sekitar 2 menit dan 1,5 GB RAM; sediakan minimal 2 GB RAM untuk service backend.
 
 ---
 
