@@ -122,9 +122,17 @@ npm run dev
 cd backend && .venv/bin/python -m unittest -v
 ```
 
-### Deploy: Vercel (Frontend) + Railway (Backend)
+### Deploy 100% di Vercel (Next.js + FastAPI Serverless)
 
-Karena backend menyimpan tabel **Apache Iceberg** (`catalog.db` + Parquet), file upload mentah, dan vector store ONNX (`vectors.parquet`) ke disk lokal, deployment cloud memisahkan Next.js (Vercel) dan FastAPI (Railway + Persistent Volume):
+Proyek ini mendukung **100% deployment di Vercel** (tanpa server eksternal):
+- **`api/index.py` & root `requirements.txt`:** Menjalankan FastAPI + PyIceberg + DuckDB langsung di Vercel Python Runtime.
+- **Embeddings & OCR Cloud:** Saat `EMBED_BACKEND=gemini` (otomatis aktif di Vercel), embedding memakai **Gemini Embedding API (`gemini-embedding-001`, 384 dimensi)** dan OCR gambar memakai **Gemini Vision**, sehingga tidak perlu mengemas ONNX Runtime (~470 MB).
+- **Pre-Seeded Data (`seed_warehouse/`):** Pada cold-start Vercel, `/tmp/suralake_warehouse` otomatis diisi seluruh tabel APBD Surabaya + Vector Index siap pakai dalam hitungan detik *(catatan: upload/edit baru di `/panel` tersimpan di `/tmp` selama instance aktif dan kembali ke dataset awal saat cold start, serta batas body Vercel Function 4,5 MB)*.
+- **Environment Variables di Vercel:** `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-3.5-flash-lite`, `EMBED_BACKEND=gemini` (jangan set `BACKEND_URL` agar `/api/*` ditangani langsung oleh `api/index.py` via `vercel.json`).
+
+### Alternatif: Vercel (Frontend) + Railway (Backend Persistent Volume)
+
+Jika butuh upload > 4,5 MB atau penyimpanan permanen lintas restart di `/panel`, pisahkan frontend (Vercel) dan backend (Railway + Volume `/data`):
 
 1. **Backend di Railway (`backend/`):**
    - Buat project baru di Railway → **Deploy from GitHub repo** (`Sean-230/APBD-Lakehouse`).

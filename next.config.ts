@@ -11,6 +11,9 @@ const nextConfig: NextConfig = {
     middlewareClientMaxBodySize: "51mb",
   },
   async rewrites() {
+    if (process.env.VERCEL && !process.env.BACKEND_URL) {
+      return [];
+    }
     return [
       {
         source: "/api/:path*",

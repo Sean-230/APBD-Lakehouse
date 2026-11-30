@@ -542,5 +542,51 @@ class Chat(Base):
         json.dumps(res)
 
 
+class CloudVercelMode(Base):
+    def test_auto_seed_bootstraps_and_reset_stays_empty(self):
+        seed_dir = _ROOT / "seed_test"
+        tables_dir = seed_dir / "tables"
+        tables_dir.mkdir(parents=True, exist_ok=True)
+        import pyarrow.parquet as pq
+
+        pq.write_table(pa.Table.from_pylist([{"nama_opd": "Dinas Kesehatan", "alokasi_rp": 100}]), tables_dir / "gold__apbd_opd_summary.parquet")
+        pq.write_table(
+            pa.Table.from_pylist([{"chunk_id": "c1", "source": "gold.apbd_opd_summary", "layer": "gold", "text": "Dinas Kesehatan", "embedding": [1.0, 0.0]}]),
+            seed_dir / "vectors.parquet",
+        )
+        (seed_dir / "ingest_log.json").write_text('[{"id": "seed-1"}]', encoding="utf-8")
+
+        with mock.patch.object(L, "SEED_DIR", seed_dir), mock.patch.dict(L.os.environ, {"AUTO_SEED": "1"}):
+            L.reset_warehouse()  # reset marks .no_seed so it stays empty
+            self.assertEqual(L.get_catalog_summary()["tables"], [])
+            # Fresh warehouse without .no_seed auto-seeds cleanly
+            (L.WAREHOUSE_DIR / ".no_seed").unlink(missing_ok=True)
+            L.CATALOG_DB.unlink(missing_ok=True)
+            tables = L.get_catalog_summary()["tables"]
+            self.assertEqual([t["name"] for t in tables], ["gold.apbd_opd_summary"])
+            self.assertEqual(tables[0]["rows"], 1)
+            self.assertTrue((L.WAREHOUSE_DIR / "vectors.parquet").exists())
+            self.assertEqual(L.read_ingest_logs(), [{"id": "seed-1"}])
+
+    def test_gemini_embedder_batches_requests(self):
+        seen = []
+
+        def handler(request):
+            body = json.loads(request.content)
+            seen.append(len(body["requests"]))
+            return httpx.Response(
+                200,
+                json={"embeddings": [{"values": [0.1] * V.GEMINI_EMBED_DIM} for _ in body["requests"]]},
+            )
+
+        real = httpx.Client
+        with mock.patch.object(V.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)):
+            emb = V._GeminiEmbedder(api_key="test-key")
+            vecs = emb.embed(["satu", "dua"])
+        self.assertEqual(seen, [2])
+        self.assertEqual(len(vecs), 2)
+        self.assertEqual(len(vecs[0]), V.GEMINI_EMBED_DIM)
+
+
 if __name__ == "__main__":
     unittest.main()

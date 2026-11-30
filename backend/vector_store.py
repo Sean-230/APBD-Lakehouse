@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import base64
 import hashlib
+import mimetypes
 import os
 import re
 import threading
@@ -8,6 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import httpx
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -23,26 +26,125 @@ from lakehouse import (
 
 VECTOR_STORE_PATH = WAREHOUSE_DIR / "vectors.parquet"
 EMBED_MODEL_NAME = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+GEMINI_EMBED_MODEL = "gemini-embedding-001"
+GEMINI_EMBED_DIM = 384
 EMBED_BATCH_SIZE = 32  # small batches keep memory low inside containers
+_ENV_PATH = Path(__file__).resolve().parent / ".env"
 
 _VECTOR_LOCK = threading.RLock()
 _EMBEDDER: Any = None
 _OCR_ENGINE: Any = None
 
 
+def _get_gemini_api_key() -> str:
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if key:
+        return key
+    if _ENV_PATH.exists():
+        for raw_line in _ENV_PATH.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if line.startswith("GEMINI_API_KEY="):
+                return line.split("=", 1)[1].strip().strip('"').strip("'")
+    return ""
+
+
+class _GeminiEmbedder:
+    """Lightweight cloud embedder using Gemini Embedding API (384-d, matches local MiniLM)."""
+
+    def __init__(self, api_key: str | None = None, model: str = GEMINI_EMBED_MODEL):
+        self.api_key = api_key or _get_gemini_api_key()
+        if not self.api_key:
+            raise RuntimeError("GEMINI_API_KEY belum dikonfigurasi untuk embedding Gemini.")
+        self.model = model
+        self.url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{self.model}:batchEmbedContents?key={self.api_key}"
+        )
+
+    def embed(self, texts: list[str], batch_size: int = 100) -> list[list[float]]:
+        if not texts:
+            return []
+        step = 90  # stay safely under Gemini free tier's 100 items/min quota
+        out: list[list[float]] = []
+        with httpx.Client(timeout=httpx.Timeout(60.0, connect=10.0)) as client:
+            for start in range(0, len(texts), step):
+                if start > 0 and len(texts) > step:
+                    time.sleep(62.0)
+                batch = texts[start : start + step]
+                payload = {
+                    "requests": [
+                        {
+                            "model": f"models/{self.model}",
+                            "content": {"parts": [{"text": str(t)[:8000]}]},
+                            "outputDimensionality": GEMINI_EMBED_DIM,
+                        }
+                        for t in batch
+                    ]
+                }
+                last_err: Exception | None = None
+                for attempt in range(5):
+                    try:
+                        resp = client.post(self.url, json=payload)
+                        if resp.status_code == 429:
+                            retry_after = resp.headers.get("retry-after")
+                            wait_s = float(retry_after) if retry_after and retry_after.replace(".", "", 1).isdigit() else min(65, 15 * (attempt + 1))
+                            time.sleep(wait_s)
+                            last_err = RuntimeError(f"Gemini embed HTTP 429: {resp.text[:200]}")
+                            continue
+                        if resp.status_code in (500, 502, 503, 504):
+                            wait_s = min(16, 2 * (attempt + 1))
+                            time.sleep(wait_s)
+                            last_err = RuntimeError(f"Gemini embed HTTP {resp.status_code}")
+                            continue
+                        resp.raise_for_status()
+                        items = resp.json().get("embeddings") or []
+                        if len(items) != len(batch):
+                            raise RuntimeError(f"Gemini embed returned {len(items)}/{len(batch)} vectors")
+                        out.extend([float(v) for v in item["values"]] for item in items)
+                        last_err = None
+                        break
+                    except httpx.TransportError as exc:
+                        last_err = exc
+                        time.sleep(min(8, 2 * (attempt + 1)))
+                if last_err is not None:
+                    raise last_err
+        return out
+
+
+def _use_gemini_embedder() -> bool:
+    mode = os.environ.get("EMBED_BACKEND", "").strip().lower()
+    if mode == "gemini":
+        return True
+    if mode == "fastembed":
+        return False
+    return bool(os.environ.get("VERCEL"))
+
+
+def _active_embed_model() -> str:
+    if isinstance(_EMBEDDER, _GeminiEmbedder) or _use_gemini_embedder():
+        return GEMINI_EMBED_MODEL
+    return EMBED_MODEL_NAME
+
+
 def _get_embedder() -> Any:
-    # No fallback model: vectors from two models cannot be compared.
+    # No mixed vectors in a single run: cloud uses Gemini Embedding (384-d), local uses FastEmbed unless configured.
     global _EMBEDDER
     if _EMBEDDER is None:
-        from fastembed import TextEmbedding
+        if _use_gemini_embedder():
+            _EMBEDDER = _GeminiEmbedder()
+        else:
+            try:
+                from fastembed import TextEmbedding
 
-        cache_dir = os.environ.get("FASTEMBED_CACHE_PATH") or None
-        _EMBEDDER = TextEmbedding(model_name=EMBED_MODEL_NAME, cache_dir=cache_dir)
+                cache_dir = os.environ.get("FASTEMBED_CACHE_PATH") or None
+                _EMBEDDER = TextEmbedding(model_name=EMBED_MODEL_NAME, cache_dir=cache_dir)
+            except ImportError:
+                _EMBEDDER = _GeminiEmbedder()
     return _EMBEDDER
 
 
 def extract_image_ocr(image_path: Path) -> str:
-    """Extract text from an uploaded PNG/JPG/WEBP image locally using RapidOCR."""
+    """Extract text from PNG/JPG/WEBP via local RapidOCR, or Gemini Vision when RapidOCR isn't bundled."""
     global _OCR_ENGINE
     try:
         if _OCR_ENGINE is None:
@@ -54,6 +156,31 @@ def extract_image_ocr(image_path: Path) -> str:
             return ""
         lines = [str(item[1]).strip() for item in result if len(item) >= 2 and str(item[1]).strip()]
         return "\n".join(lines)
+    except ImportError:
+        api_key = _get_gemini_api_key()
+        if not api_key:
+            return ""
+        mime = mimetypes.guess_type(str(image_path))[0] or "image/png"
+        b64 = base64.b64encode(image_path.read_bytes()).decode("ascii")
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key={api_key}"
+        payload = {
+            "contents": [
+                {
+                    "parts": [
+                        {"text": "Extract all visible text, tables, and numbers from this image verbatim."},
+                        {"inlineData": {"mimeType": mime, "data": b64}},
+                    ]
+                }
+            ]
+        }
+        try:
+            resp = httpx.post(url, json=payload, timeout=30.0)
+            if resp.status_code >= 400:
+                return ""
+            parts = resp.json().get("candidates", [{}])[0].get("content", {}).get("parts", [])
+            return "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
+        except Exception:
+            return ""
     except Exception:
         return ""
 
@@ -221,7 +348,7 @@ def _write_vectors(records: list[dict[str, Any]]) -> None:
     else:
         tbl = pa.Table.from_pylist(records, schema=schema)
     tmp = VECTOR_STORE_PATH.with_suffix(".tmp")
-    pq.write_table(tbl, tmp)
+    pq.write_table(tbl, tmp, compression="zstd")
     os.replace(tmp, VECTOR_STORE_PATH)
 
 
@@ -273,11 +400,15 @@ def index_table_to_vectors(full_name: str) -> dict[str, Any]:
             "chunksAdded": len(new_records),
             "totalChunks": len(merged),
             "elapsedMs": elapsed_ms,
-            "model": EMBED_MODEL_NAME,
+            "model": _active_embed_model(),
         }
 
 
-EXCLUDED_AUTO_VECTOR_TABLES = {"gold.dq_anomaly_audit"}
+EXCLUDED_AUTO_VECTOR_TABLES = {
+    "gold.dq_anomaly_audit",
+    "gold.ebudgeting_curated",
+    "gold.apbd_subkegiatan_summary",
+}
 
 
 def rebuild_all_vectors() -> dict[str, Any]:
@@ -309,7 +440,7 @@ def rebuild_all_vectors() -> dict[str, Any]:
             "tablesIndexed": indexed_tables,
             "totalChunks": len(records),
             "elapsedMs": elapsed_ms,
-            "model": EMBED_MODEL_NAME,
+            "model": _active_embed_model(),
         }
 
 
@@ -368,7 +499,7 @@ def search_vectors(query: str, top_k: int = 6) -> dict[str, Any]:
     ]
     return {
         "query": q,
-        "model": EMBED_MODEL_NAME,
+        "model": _active_embed_model(),
         "totalChunks": table.num_rows,
         "elapsedMs": round((time.perf_counter() - t0) * 1000, 1),
         "results": results,
@@ -396,7 +527,7 @@ def get_vector_stats() -> dict[str, Any]:
     return {
         "totalChunks": len(records),
         "sizeKb": size_kb,
-        "model": EMBED_MODEL_NAME,
+        "model": _active_embed_model(),
         "sources": sorted(by_source.values(), key=lambda x: -x["chunks"]),
     }
 

@@ -1,0 +1,92 @@
+[
+  {
+    "id": "web-1795715846257",
+    "sourceName": "surabaya.go.id/id/page/0/25199/rencana-kerja-anggaran-rka-sk",
+    "sourceType": "web",
+    "targetTable": "bronze.web_harvest_raw",
+    "sha256": "c620607e",
+    "rowsExtracted": 61,
+    "ingestedAt": "2026-11-27 00:57:25 WIB",
+    "status": "Committed"
+  },
+  {
+    "id": "ing-1795715842226",
+    "sourceName": "data_laporan_monitoring_semua_pd_fix.xlsx",
+    "sourceType": "xlsx",
+    "targetTable": "bronze.monitoring_pd_raw",
+    "sha256": "fa51ce51",
+    "rowsExtracted": 27728,
+    "ingestedAt": "2026-11-27 00:57:20 WIB",
+    "status": "Committed"
+  },
+  {
+    "id": "ing-1795715409591",
+    "sourceName": "Tabel eBudgeting.xlsx",
+    "sourceType": "xlsx",
+    "targetTable": "bronze.ebudgeting_rincian_raw",
+    "sha256": "24a682b9",
+    "rowsExtracted": 4790,
+    "ingestedAt": "2026-11-27 00:50:09 WIB",
+    "status": "Committed"
+  },
+  {
+    "id": "ing-1795681424748",
+    "sourceName": "Tabel eBudgeting.xlsx",
+    "sourceType": "xlsx",
+    "targetTable": "bronze.ebudgeting_rincian_raw",
+    "sha256": "24a682b9",
+    "rowsExtracted": 4790,
+    "ingestedAt": "2026-11-26 15:23:44 WIB",
+    "status": "Committed"
+  },
+  {
+    "id": "ing-1795681318775",
+    "sourceName": "Tabel eBudgeting.xlsx",
+    "sourceType": "xlsx",
+    "targetTable": "bronze.ebudgeting_rincian_raw",
+    "sha256": "24a682b9",
+    "rowsExtracted": 4790,
+    "ingestedAt": "2026-11-26 15:21:58 WIB",
+    "status": "Committed"
+  },
+  {
+    "id": "ing-1795681139295",
+    "sourceName": "Tabel eBudgeting.xlsx",
+    "sourceType": "xlsx",
+    "targetTable": "bronze.ebudgeting_rincian_raw",
+    "sha256": "24a682b9",
+    "rowsExtracted": 4790,
+    "ingestedAt": "2026-11-26 15:18:59 WIB",
+    "status": "Committed"
+  },
+  {
+    "id": "ing-1795680692731",
+    "sourceName": "Tabel eBudgeting.xlsx",
+    "sourceType": "xlsx",
+    "targetTable": "bronze.ebudgeting_rincian_raw",
+    "sha256": "24a682b9",
+    "rowsExtracted": 4790,
+    "ingestedAt": "2026-11-26 15:11:32 WIB",
+    "status": "Committed"
+  },
+  {
+    "id": "web-1795589306752",
+    "sourceName": "surabaya.go.id/id/page/0/25199/rencana-kerja-anggaran-rka-sk",
+    "sourceType": "web",
+    "targetTable": "bronze.web_harvest_raw",
+    "sha256": "ef9f0514",
+    "rowsExtracted": 61,
+    "ingestedAt": "2026-11-25 13:48:25 WIB",
+    "status": "Committed"
+  },
+  {
+    "id": "ing-1795587726903",
+    "sourceName": "data_laporan_monitoring_semua_pd_fix.xlsx",
+    "sourceType": "xlsx",
+    "targetTable": "bronze.monitoring_pd_raw",
+    "sha256": "fa51ce51",
+    "rowsExtracted": 27728,
+    "ingestedAt": "2026-11-25 13:22:05 WIB",
+    "status": "Committed"
+  }
+]

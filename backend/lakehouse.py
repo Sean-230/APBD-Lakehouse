@@ -29,7 +29,9 @@ from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.expressions import In
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-WAREHOUSE_DIR = Path(os.environ.get("WAREHOUSE_DIR") or (ROOT_DIR / "warehouse"))
+SEED_DIR = ROOT_DIR / "seed_warehouse"
+_default_warehouse = Path("/tmp/suralake_warehouse") if os.environ.get("VERCEL") else (ROOT_DIR / "warehouse")
+WAREHOUSE_DIR = Path(os.environ.get("WAREHOUSE_DIR") or _default_warehouse)
 ICEBERG_DIR = WAREHOUSE_DIR / "iceberg"
 RAW_DIR = WAREHOUSE_DIR / "raw"
 CATALOG_DB = WAREHOUSE_DIR / "catalog.db"
@@ -167,7 +169,45 @@ def ensure_warehouse() -> None:
         INGEST_LOG_PATH.write_text("[]", encoding="utf-8")
 
 
+def _bootstrap_seed_warehouse(catalog: SqlCatalog) -> None:
+    """Populate a fresh ephemeral Vercel/cloud /tmp warehouse from bundled Parquet seeds."""
+    if not (os.environ.get("VERCEL") or os.environ.get("AUTO_SEED") == "1"):
+        return
+    if (WAREHOUSE_DIR / ".no_seed").exists():
+        return
+    tables_dir = SEED_DIR / "tables"
+    if not tables_dir.exists():
+        return
+
+    import pyarrow.parquet as pq
+
+    with _WAREHOUSE_LOCK:
+        for p in sorted(tables_dir.glob("*.parquet")):
+            if "__" not in p.stem:
+                continue
+            ns, tbl_name = p.stem.split("__", 1)
+            if ns not in NAMESPACES:
+                continue
+            ident = f"{ns}.{tbl_name}"
+            if catalog.table_exists(ident):
+                continue
+            arr = pq.read_table(p)
+            tbl = catalog.create_table(ident, schema=arr.schema)
+            if arr.num_rows > 0:
+                tbl.append(arr)
+
+        seed_vec = SEED_DIR / "vectors.parquet"
+        dst_vec = WAREHOUSE_DIR / "vectors.parquet"
+        if seed_vec.exists() and not dst_vec.exists():
+            shutil.copyfile(seed_vec, dst_vec)
+
+        seed_log = SEED_DIR / "ingest_log.json"
+        if seed_log.exists():
+            shutil.copyfile(seed_log, INGEST_LOG_PATH)
+
+
 def get_catalog() -> SqlCatalog:
+    is_fresh = not CATALOG_DB.exists()
     ensure_warehouse()
     catalog = SqlCatalog(
         "suralake",
@@ -180,6 +220,8 @@ def get_catalog() -> SqlCatalog:
     for ns in NAMESPACES:
         if ns not in existing:
             catalog.create_namespace(ns)
+    if is_fresh:
+        _bootstrap_seed_warehouse(catalog)
     return catalog
 
 
@@ -1123,6 +1165,9 @@ def reset_warehouse() -> dict[str, Any]:
                     shutil.rmtree(child)
                 else:
                     child.unlink()
+        if os.environ.get("VERCEL") or os.environ.get("AUTO_SEED") == "1":
+            ensure_warehouse()
+            (WAREHOUSE_DIR / ".no_seed").write_text("1", encoding="utf-8")
         get_catalog()
         return {"status": "reset", "message": "Warehouse Apache Iceberg dikosongkan kembali."}
 
