@@ -8,8 +8,10 @@ import {
   Database,
   Loader2,
   Search,
+  Trash2,
 } from "lucide-react";
 import {
+  deleteVectors,
   fetchVectorStats,
   indexVectors,
   searchVectorsApi,
@@ -230,6 +232,33 @@ export function MedallionFlowCanvas({
       onVectorUpdated(err instanceof Error ? `Gagal mencari: ${err.message}` : "Gagal mencari.", "err");
     } finally {
       setSearching(false);
+    }
+  };
+
+  const handleDeleteVectors = async (source?: string) => {
+    if (vectorBusy || busyAction) return;
+    const msg = source
+      ? `Hapus semua vector untuk ${source}?`
+      : "Kosongkan seluruh Vector Store AI?";
+    if (!window.confirm(msg)) return;
+    setVectorBusy(true);
+    try {
+      const res = await deleteVectors(source);
+      setTestResult(null);
+      await loadVectorStats();
+      const count = Number(res.vectorsRemoved || 0);
+      onVectorUpdated(
+        source
+          ? `Vector untuk ${source} dihapus (${count} chunk).`
+          : `Seluruh Vector Store dikosongkan (${count} chunk dihapus).`
+      );
+    } catch (err) {
+      onVectorUpdated(
+        err instanceof Error ? `Gagal menghapus vector: ${err.message}` : "Gagal menghapus vector.",
+        "err"
+      );
+    } finally {
+      setVectorBusy(false);
     }
   };
 
@@ -466,11 +495,25 @@ export function MedallionFlowCanvas({
             </span>
           </div>
 
-          <div className="flex items-baseline justify-between">
-            <span className="text-[22px] font-semibold tabular-nums text-[var(--text)]">
-              {(vectorStats?.totalChunks ?? 0).toLocaleString("id-ID")}
-            </span>
-            <span className="text-[12px] text-[var(--muted)]">vector chunks aktif</span>
+          <div className="flex items-baseline justify-between gap-2">
+            <div>
+              <span className="text-[22px] font-semibold tabular-nums text-[var(--text)]">
+                {(vectorStats?.totalChunks ?? 0).toLocaleString("id-ID")}
+              </span>
+              <span className="ml-1.5 text-[12px] text-[var(--muted)]">vector chunks aktif</span>
+            </div>
+            {(vectorStats?.totalChunks ?? 0) > 0 && (
+              <button
+                type="button"
+                disabled={vectorBusy || busyAction}
+                onClick={() => handleDeleteVectors()}
+                className="inline-flex items-center gap-1 h-6 px-2 rounded border border-[var(--border)] bg-white text-[11px] font-medium text-[var(--negative)] hover:bg-[var(--pill-negative-bg)] disabled:opacity-50 cursor-pointer"
+                title="Kosongkan seluruh Vector Store"
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>Kosongkan</span>
+              </button>
+            )}
           </div>
 
           {vectorStats && vectorStats.sources.length > 0 ? (
@@ -479,6 +522,7 @@ export function MedallionFlowCanvas({
                 <tr className="bg-[var(--ground)] text-[11px] text-[var(--faint)]">
                   <th className="text-left font-medium px-2 py-1.5">Tabel Gold</th>
                   <th className="text-right font-medium px-2 py-1.5 w-[72px]">Chunks</th>
+                  <th className="w-[30px]" aria-label="Hapus vector" />
                 </tr>
               </thead>
               <tbody>
@@ -498,6 +542,18 @@ export function MedallionFlowCanvas({
                     </td>
                     <td className="px-2 py-1.5 text-right tabular-nums align-top text-[var(--muted)]">
                       {s.chunks.toLocaleString("id-ID")}
+                    </td>
+                    <td className="px-1 py-1.5 text-right align-top">
+                      <button
+                        type="button"
+                        disabled={vectorBusy || busyAction}
+                        onClick={() => handleDeleteVectors(s.source)}
+                        className="p-1 rounded text-[var(--faint)] hover:text-[var(--negative)] hover:bg-[var(--pill-negative-bg)] disabled:opacity-40 cursor-pointer"
+                        title={`Hapus vector ${s.source}`}
+                        aria-label={`Hapus vector ${s.source}`}
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
                     </td>
                   </tr>
                 ))}

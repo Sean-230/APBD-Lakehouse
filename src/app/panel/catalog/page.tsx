@@ -213,9 +213,10 @@ export default function CatalogPage() {
 
   const handleDropTable = async () => {
     if (!selected) return;
+    const targetName = selected.name;
     if (
       !window.confirm(
-        `Hapus permanen tabel "${selected.name}" dari Apache Iceberg Catalog?`
+        `Hapus permanen tabel "${targetName}" beserta vector terkait?`
       )
     ) {
       return;
@@ -223,11 +224,19 @@ export default function CatalogPage() {
     setBusyAction(true);
     setNotice(null);
     try {
-      await dropTable(selected.name);
-      setNotice({ type: "ok", text: `Tabel ${selected.name} berhasil dihapus.` });
-      setSelectedName("");
-      setTableData(null);
+      const res = await dropTable(targetName);
+      const vecRemoved = Number(res.vectorsRemoved || 0);
       await refreshAll();
+      setSelectedName((prev) => (prev === targetName ? "" : prev));
+      setOffset(0);
+      setTableData(null);
+      setNotice({
+        type: "ok",
+        text:
+          vecRemoved > 0
+            ? `Tabel ${targetName} dan ${vecRemoved} vector chunk berhasil dihapus.`
+            : `Tabel ${targetName} berhasil dihapus.`,
+      });
     } catch (err) {
       setNotice({
         type: "err",

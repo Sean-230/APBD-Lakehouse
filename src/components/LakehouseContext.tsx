@@ -38,11 +38,11 @@ export function LakehouseProvider({ children }: { children: React.ReactNode }) {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [ov, cat, logs] = await Promise.all([
+      const [ov, logs] = await Promise.all([
         fetchOverview(),
-        fetchCatalog(),
         fetchIngestLogs(),
       ]);
+      const cat = ov.catalog ?? (await fetchCatalog());
       setOverview(ov);
       setCatalog(cat);
       setIngestRecords(logs);

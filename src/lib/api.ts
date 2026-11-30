@@ -35,6 +35,7 @@ export interface OverviewResponse {
   opd: OpdSummaryRow[];
   tematik: TematikRow[];
   latestSnapshotId: string | null;
+  catalog?: CatalogResponse;
 }
 
 export interface CatalogColumn {
@@ -407,6 +408,16 @@ export async function searchVectorsApi(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ query, top_k: topK }),
   });
+  const data = await parseApiJson(res);
+  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+  return data;
+}
+
+export async function deleteVectors(tableName?: string) {
+  const endpoint = tableName
+    ? `/api/vectors/${encodeURIComponent(tableName)}`
+    : "/api/vectors";
+  const res = await fetch(endpoint, { method: "DELETE" });
   const data = await parseApiJson(res);
   if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
   return data;

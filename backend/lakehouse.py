@@ -170,8 +170,8 @@ def ensure_warehouse() -> None:
 
 
 def _bootstrap_seed_warehouse(catalog: SqlCatalog) -> None:
-    """Populate a fresh ephemeral Vercel/cloud /tmp warehouse from bundled Parquet seeds."""
-    if not (os.environ.get("VERCEL") or os.environ.get("AUTO_SEED") == "1"):
+    """Populate a fresh warehouse from bundled Parquet seeds only when AUTO_SEED=1."""
+    if os.environ.get("AUTO_SEED") != "1":
         return
     if (WAREHOUSE_DIR / ".no_seed").exists():
         return
@@ -242,12 +242,13 @@ def append_ingest_log(entry: dict[str, Any]) -> None:
         os.replace(tmp, INGEST_LOG_PATH)
 
 
-def _drop_stale_vectors(identifier: str) -> None:
+def _drop_stale_vectors(identifier: str) -> int:
     """A changed Gold table must be re-indexed, so old search text is never served."""
     if identifier.startswith("gold."):
         from vector_store import remove_table_vectors
 
-        remove_table_vectors(identifier)
+        return remove_table_vectors(identifier)
+    return 0
 
 
 def _write_iceberg_table(
@@ -1103,6 +1104,7 @@ def get_overview_data() -> dict[str, Any]:
         "opd": opd_rows,
         "tematik": tematik_rows,
         "latestSnapshotId": cat["snapshots"][0]["id"] if cat["snapshots"] else None,
+        "catalog": cat,
     }
 
 
@@ -1165,7 +1167,7 @@ def reset_warehouse() -> dict[str, Any]:
                     shutil.rmtree(child)
                 else:
                     child.unlink()
-        if os.environ.get("VERCEL") or os.environ.get("AUTO_SEED") == "1":
+        if os.environ.get("AUTO_SEED") == "1":
             ensure_warehouse()
             (WAREHOUSE_DIR / ".no_seed").write_text("1", encoding="utf-8")
         get_catalog()
@@ -1240,24 +1242,31 @@ def get_table_rows(
         raise ValueError(f"Tabel {ident} tidak ditemukan.")
     tbl = catalog.load_table(ident)
     arrow = tbl.scan().to_arrow()
-    all_rows = arrow.to_pylist()
     cols = [{"name": f.name, "type": str(f.type)} for f in arrow.schema]
+    total_rows = arrow.num_rows
 
     q = search.strip().lower()
-    indexed: list[dict[str, Any]] = []
-    for idx, row in enumerate(all_rows):
-        if q and not any(q in str(v).lower() for v in row.values()):
-            continue
-        indexed.append({"_row_idx": idx, **row})
+    if not q:
+        sliced = arrow.slice(offset, limit).to_pylist()
+        page = [{"_row_idx": offset + i, **row} for i, row in enumerate(sliced)]
+        filtered_count = total_rows
+    else:
+        all_rows = arrow.to_pylist()
+        indexed = [
+            {"_row_idx": idx, **row}
+            for idx, row in enumerate(all_rows)
+            if any(q in str(v).lower() for v in row.values())
+        ]
+        filtered_count = len(indexed)
+        page = indexed[offset : offset + limit]
 
-    page = indexed[offset : offset + limit]
     return {
         "table": ident,
         "layer": namespace,
         "snapshotId": _snapshot_id(tbl),
         "columns": cols,
-        "totalRows": len(all_rows),
-        "filteredRows": len(indexed),
+        "totalRows": total_rows,
+        "filteredRows": filtered_count,
         "offset": offset,
         "limit": limit,
         "rows": page,
@@ -1322,8 +1331,13 @@ def drop_iceberg_table(namespace: str, table: str) -> dict[str, Any]:
         if not catalog.table_exists(ident):
             raise ValueError(f"Tabel {ident} tidak ditemukan.")
         catalog.drop_table(ident)
-        _drop_stale_vectors(ident)
-        return {"status": "dropped", "table": ident, "goldRebuilt": []}
+        removed_vectors = _drop_stale_vectors(ident)
+        return {
+            "status": "dropped",
+            "table": ident,
+            "vectorsRemoved": removed_vectors,
+            "goldRebuilt": [],
+        }
 
 
 _NUMBER_TEXT_RE = re.compile(

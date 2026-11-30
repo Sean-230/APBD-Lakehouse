@@ -12,7 +12,14 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from chatbot import QuotaError, chat_with_lakehouse
-from vector_store import get_vector_stats, index_table_to_vectors, rebuild_all_vectors, search_vectors
+from vector_store import (
+    clear_all_vectors,
+    get_vector_stats,
+    index_table_to_vectors,
+    rebuild_all_vectors,
+    remove_table_vectors,
+    search_vectors,
+)
 from lakehouse import (
     StaleTableError,
     create_table_row,
@@ -310,5 +317,25 @@ def vector_index(req: VectorIndexRequest):
 def vector_search(req: VectorSearchRequest):
     try:
         return search_vectors(req.query, top_k=req.top_k)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/vectors")
+def vector_clear_all():
+    try:
+        return clear_all_vectors()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/vectors/{table_name:path}")
+def vector_delete_table(table_name: str):
+    clean = table_name.strip()
+    if not clean:
+        raise HTTPException(status_code=400, detail="Nama tabel tidak boleh kosong.")
+    try:
+        removed = remove_table_vectors(clean)
+        return {"status": "deleted", "table": clean, "vectorsRemoved": removed}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

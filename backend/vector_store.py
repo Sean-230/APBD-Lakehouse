@@ -509,32 +509,59 @@ def search_vectors(query: str, top_k: int = 6) -> dict[str, Any]:
 def get_vector_stats() -> dict[str, Any]:
     catalog = get_catalog()
     active_gold = {f"gold.{t}" for _, t in catalog.list_tables("gold")}
-    records = _read_existing_vectors()
-    # Auto-prune stale vectors from dropped Gold tables
-    if any(str(r.get("source") or "") not in active_gold for r in records):
+    if not VECTOR_STORE_PATH.exists():
+        return {"totalChunks": 0, "sizeKb": 0.0, "model": _active_embed_model(), "sources": []}
+
+    meta = pq.read_table(VECTOR_STORE_PATH, columns=["source", "layer"]).to_pylist()
+    # Auto-prune stale vectors from dropped Gold tables without loading embeddings unless pruning is needed
+    if any(str(r.get("source") or "") not in active_gold for r in meta):
         with _VECTOR_LOCK:  # read again inside the lock so a running index job is not overwritten
             active_gold = {f"gold.{t}" for _, t in catalog.list_tables("gold")}
             records = [r for r in _read_existing_vectors() if str(r.get("source") or "") in active_gold]
             _write_vectors(records)
+            meta = [{"source": r.get("source"), "layer": r.get("layer")} for r in records]
 
     by_source: dict[str, dict[str, Any]] = {}
-    for r in records:
+    for r in meta:
         src = str(r.get("source") or "unknown")
         if src not in by_source:
             by_source[src] = {"source": src, "layer": r.get("layer", "gold"), "chunks": 0}
         by_source[src]["chunks"] += 1
     size_kb = round(VECTOR_STORE_PATH.stat().st_size / 1024, 1) if VECTOR_STORE_PATH.exists() else 0.0
     return {
-        "totalChunks": len(records),
+        "totalChunks": len(meta),
         "sizeKb": size_kb,
         "model": _active_embed_model(),
         "sources": sorted(by_source.values(), key=lambda x: -x["chunks"]),
     }
 
 
-def remove_table_vectors(full_name: str) -> None:
+def remove_table_vectors(full_name: str) -> int:
+    import pyarrow.compute as pc
+
     with _VECTOR_LOCK:
-        records = _read_existing_vectors()
-        filtered = [r for r in records if r.get("source") != full_name]
-        if len(filtered) != len(records):
-            _write_vectors(filtered)
+        if not VECTOR_STORE_PATH.exists():
+            return 0
+        tbl = pq.read_table(VECTOR_STORE_PATH)
+        if tbl.num_rows == 0:
+            return 0
+        mask = pc.not_equal(tbl.column("source"), full_name)
+        filtered = tbl.filter(mask)
+        removed = tbl.num_rows - filtered.num_rows
+        if removed > 0:
+            tmp = VECTOR_STORE_PATH.with_suffix(".tmp")
+            pq.write_table(filtered, tmp, compression="zstd")
+            os.replace(tmp, VECTOR_STORE_PATH)
+        return removed
+
+
+def clear_all_vectors() -> dict[str, Any]:
+    with _VECTOR_LOCK:
+        removed = 0
+        if VECTOR_STORE_PATH.exists():
+            try:
+                removed = pq.read_metadata(VECTOR_STORE_PATH).num_rows
+            except Exception:
+                removed = 0
+            VECTOR_STORE_PATH.unlink(missing_ok=True)
+        return {"status": "cleared", "vectorsRemoved": removed, "totalChunks": 0}

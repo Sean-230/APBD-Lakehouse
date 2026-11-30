@@ -587,6 +587,32 @@ class CloudVercelMode(Base):
         self.assertEqual(len(vecs), 2)
         self.assertEqual(len(vecs[0]), V.GEMINI_EMBED_DIM)
 
+    def test_drop_table_removes_vectors_and_clear_all_vectors_works(self):
+        L._write_iceberg_table(L.get_catalog(), "gold.a", pa.Table.from_pylist([{"nama": "A"}]))
+        L._write_iceberg_table(L.get_catalog(), "gold.b", pa.Table.from_pylist([{"nama": "B"}]))
+        V._write_vectors(
+            [
+                {"chunk_id": "1", "source": "gold.a", "layer": "gold", "text": "a", "embedding": [1.0, 0.0]},
+                {"chunk_id": "2", "source": "gold.b", "layer": "gold", "text": "b", "embedding": [0.0, 1.0]},
+            ]
+        )
+        res = L.drop_iceberg_table("gold", "a")
+        self.assertEqual(res["vectorsRemoved"], 1)
+        stats = V.get_vector_stats()
+        self.assertEqual(stats["totalChunks"], 1)
+        self.assertEqual([s["source"] for s in stats["sources"]], ["gold.b"])
+
+        cleared = V.clear_all_vectors()
+        self.assertEqual((cleared["vectorsRemoved"], cleared["totalChunks"]), (1, 0))
+        self.assertEqual(V.get_vector_stats()["totalChunks"], 0)
+
+    def test_get_table_rows_fast_slice_preserves_row_idx(self):
+        L._write_iceberg_table(L.get_catalog(), "silver.paged", pa.Table.from_pylist([{"v": i} for i in range(10)]))
+        page = L.get_table_rows("silver", "paged", limit=3, offset=4, search="")
+        self.assertEqual(page["totalRows"], 10)
+        self.assertEqual(page["filteredRows"], 10)
+        self.assertEqual([(r["_row_idx"], r["v"]) for r in page["rows"]], [(4, 4), (5, 5), (6, 6)])
+
 
 if __name__ == "__main__":
     unittest.main()
