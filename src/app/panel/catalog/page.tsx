@@ -105,7 +105,7 @@ export default function CatalogPage() {
     return () => {
       cancelled = true;
     };
-  }, [selected?.name, offset, rowSearch]);
+  }, [selected?.name, selected?.snapshotId, offset, rowSearch]);
 
   const handleSelectTable = (name: string) => {
     setSelectedName(name);
@@ -348,7 +348,7 @@ export default function CatalogPage() {
             <strong className="font-medium text-[var(--text)]">
               {catalog.tables.length} tabel terdaftar
             </strong>{" "}
-            di SQLite Iceberg Catalog (<span className="font-mono-code text-[13px]">warehouse/catalog.db</span>).
+            di Apache Iceberg Catalog.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">

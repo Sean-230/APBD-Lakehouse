@@ -19,6 +19,7 @@ import {
   type VectorSearchResponse,
   type VectorStatsResponse,
 } from "@/lib/api";
+import { useLakehouse } from "./LakehouseContext";
 
 interface MedallionFlowCanvasProps {
   tables: CatalogTable[];
@@ -94,6 +95,7 @@ export function MedallionFlowCanvas({
   onPromoteSilver,
   onVectorUpdated,
 }: MedallionFlowCanvasProps) {
+  const { refreshTick } = useLakehouse();
   const [vectorStats, setVectorStats] = useState<VectorStatsResponse | null>(null);
   const [vectorBusy, setVectorBusy] = useState(false);
   const [testQuery, setTestQuery] = useState("");
@@ -114,7 +116,7 @@ export function MedallionFlowCanvas({
 
   useEffect(() => {
     loadVectorStats();
-  }, [tableSignature]);
+  }, [tableSignature, refreshTick]);
 
   const bronzeTables = useMemo(() => tables.filter((t) => t.layer === "bronze"), [tables]);
   const silverTables = useMemo(() => tables.filter((t) => t.layer === "silver"), [tables]);
@@ -187,7 +189,7 @@ export function MedallionFlowCanvas({
         : "Mengubah seluruh data Lakehouse → Vector AI",
       stages: [
         { title: "1. Ekstrak & Chunk Teks", state: "done" },
-        { title: "2. Embedding Lokal (ONNX)", state: "active" },
+        { title: "2. Membuat Vector Embedding", state: "active" },
         { title: "3. Simpan ke Vector Store", state: "idle" },
       ],
     });
@@ -201,7 +203,7 @@ export function MedallionFlowCanvas({
           : `Selesai: ${res.totalChunks} vector chunk aktif (${res.elapsedMs} ms)`,
         stages: [
           { title: "1. Ekstrak & Chunk Teks", state: "done" },
-          { title: "2. Embedding Lokal (ONNX)", state: "done" },
+          { title: "2. Membuat Vector Embedding", state: "done" },
           { title: "3. Simpan ke Vector Store", state: "done" },
         ],
       });

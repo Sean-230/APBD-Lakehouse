@@ -4,13 +4,16 @@ import threading
 import zipfile
 import time
 from collections import defaultdict, deque
+from pathlib import Path
 from typing import Any
 
+import anyio
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+import blob_sync
 from chatbot import QuotaError, chat_with_lakehouse
 from vector_store import (
     clear_all_vectors,
@@ -53,7 +56,12 @@ async def block_cross_site_writes(request: Request, call_next):
     # Browsers set this header themselves; another website cannot fake it.
     if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("sec-fetch-site") == "cross-site":
         return JSONResponse({"detail": "Permintaan dari situs lain ditolak."}, status_code=403)
-    return await call_next(request)
+    if request.method == "GET" and request.url.path.startswith("/api/") and request.url.path != "/api/health":
+        await anyio.to_thread.run_sync(blob_sync.pull_if_newer)
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    return response
 
 
 _cors_origins = [
@@ -73,6 +81,11 @@ app.add_middleware(
 
 class WebIngestRequest(BaseModel):
     url: str
+
+
+class BlobIngestRequest(BaseModel):
+    pathname: str
+    filename: str | None = None
 
 
 class SqlRequest(BaseModel):
@@ -114,6 +127,25 @@ def ingest_file(file: UploadFile = File(...)):  # plain def: runs in a thread, s
         raise HTTPException(status_code=500, detail=f"Gagal memproses file: {exc}") from exc
 
 
+@app.post("/api/ingest/blob")
+def ingest_blob(req: BlobIngestRequest):
+    try:
+        content = blob_sync.download_temp_blob(req.pathname)
+        if not content:
+            raise HTTPException(status_code=400, detail="File kosong.")
+        if len(content) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Ukuran berkas melebihi 50 MB.")
+        return ingest_uploaded_file(req.filename or Path(req.pathname).name, content)
+    except HTTPException:
+        raise
+    except (ValueError, zipfile.BadZipFile) as exc:
+        raise HTTPException(status_code=400, detail=f"Gagal memproses file: {exc}") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Gagal memproses file: {exc}") from exc
+    finally:
+        blob_sync.delete_temp_blob(req.pathname)
+
+
 @app.post("/api/ingest/web")
 def ingest_web(req: WebIngestRequest):
     if not req.url.startswith(("http://", "https://")):
@@ -128,6 +160,7 @@ def ingest_web(req: WebIngestRequest):
 
 @app.post("/api/sql")
 def execute_sql(req: SqlRequest):
+    blob_sync.pull_if_newer()
     try:
         return run_duckdb_sql(req.query)
     except Exception as exc:
@@ -271,6 +304,7 @@ def _check_chat_rate(request: Request) -> None:
 @app.post("/api/chat")
 def chat_endpoint(req: ChatRequest, request: Request):
     _check_chat_rate(request)
+    blob_sync.pull_if_newer()
     try:
         return chat_with_lakehouse(
             req.message, [{"role": h.role, "content": h.content} for h in req.history]
@@ -315,6 +349,7 @@ def vector_index(req: VectorIndexRequest):
 
 @app.post("/api/vectors/search")
 def vector_search(req: VectorSearchRequest):
+    blob_sync.pull_if_newer()
     try:
         return search_vectors(req.query, top_k=req.top_k)
     except Exception as exc:

@@ -613,6 +613,122 @@ class CloudVercelMode(Base):
         self.assertEqual(page["filteredRows"], 10)
         self.assertEqual([(r["_row_idx"], r["v"]) for r in page["rows"]], [(4, 4), (5, 5), (6, 6)])
 
+    def test_image_upload_outside_root_dir(self):
+        outside = Path(_TMP.name) / "vercel_tmp_sim"
+        png_1x1 = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x06\x00\x00\x00\x1f\x15c4\x00\x00\x00\nIDATx\x9cc\x00\x01\x00"
+            b"\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        with mock.patch.object(L, "ROOT_DIR", Path(_TMP.name) / "code_bundle"), mock.patch.object(
+            L, "WAREHOUSE_DIR", outside
+        ), mock.patch.object(L, "ICEBERG_DIR", outside / "iceberg"), mock.patch.object(
+            L, "RAW_DIR", outside / "raw"
+        ), mock.patch.object(L, "CATALOG_DB", outside / "catalog.db"), mock.patch.object(
+            L, "INGEST_LOG_PATH", outside / "ingest_log.json"
+        ), mock.patch.object(V, "extract_image_ocr", return_value=""):
+            res = L.ingest_uploaded_file("sample.png", png_1x1)
+        self.assertEqual(res["target_table"], "bronze.media_assets_raw")
+        self.assertEqual(res["rows_extracted"], 1)
+
+    def test_replace_mode_handles_none_keys(self):
+        cat = L.get_catalog()
+        first = pa.Table.from_pylist([{"k": "a", "v": 1}])
+        L._write_iceberg_table(cat, "bronze.nullable_key", first, mode="replace", key="k")
+        second = pa.Table.from_pylist([{"k": None, "v": 2}], schema=first.schema)
+        L._write_iceberg_table(cat, "bronze.nullable_key", second, mode="replace", key="k")
+        self.assertEqual(len(rows("bronze.nullable_key")), 2)
+
+    def test_blob_sync_cross_instance_and_reset(self):
+        import blob_sync
+
+        remote: dict[str, bytes] = {}
+        get_calls: list[str] = []
+
+        def fake_put(pathname, data, *, content_type="application/octet-stream"):
+            remote[pathname] = bytes(data)
+
+        def fake_get(pathname, *, no_cache=False):
+            get_calls.append(pathname)
+            return remote.get(pathname)
+
+        def fake_list(prefix):
+            return sorted(k for k in remote if k.startswith(prefix))
+
+        def fake_delete(paths):
+            for p in paths:
+                remote.pop(p, None)
+
+        inst_a = Path(_TMP.name) / "inst_a"
+        inst_b = Path(_TMP.name) / "inst_b"
+
+        def point_to(base: Path):
+            return mock.patch.multiple(
+                L,
+                WAREHOUSE_DIR=base,
+                ICEBERG_DIR=base / "iceberg",
+                RAW_DIR=base / "raw",
+                CATALOG_DB=base / "catalog.db",
+                INGEST_LOG_PATH=base / "ingest_log.json",
+            ), mock.patch.multiple(
+                V,
+                WAREHOUSE_DIR=base,
+                VECTOR_STORE_PATH=base / "vectors.parquet",
+            )
+
+        blob_sync.reset_local_state()
+        p_a1, p_a2 = point_to(inst_a)
+        with mock.patch.dict(L.os.environ, {"BLOB_READ_WRITE_TOKEN": "vercel_blob_rw_TESTSTORE_secret"}), mock.patch.object(
+            blob_sync, "_blob_put", fake_put
+        ), mock.patch.object(blob_sync, "_blob_get", fake_get), mock.patch.object(
+            blob_sync, "_blob_list", fake_list
+        ), mock.patch.object(blob_sync, "_blob_delete", fake_delete):
+            with p_a1, p_a2:
+                L.ingest_uploaded_file("data.csv", b"opd,nilai\nDinas A,100\nDinas B,200\n")
+                L.promote_bronze_to_silver("bronze.data_raw")
+                L.promote_silver_to_gold("silver.data_clean")
+                with mock.patch.object(V, "_embed_chunks", lambda chunks: [
+                    {"chunk_id": "1", "source": "gold.data_summary", "layer": "gold", "text": "Dinas A", "embedding": [1.0, 0.0]}
+                ]):
+                    V.index_table_to_vectors("gold.data_summary")
+
+            # Instance B starts with empty local disk and pulls state pushed by Instance A.
+            p_b1, p_b2 = point_to(inst_b)
+            with p_b1, p_b2:
+                get_calls.clear()
+                self.assertTrue(blob_sync.pull_if_newer())
+                self.assertEqual(
+                    sorted(t["name"] for t in L.get_catalog_summary()["tables"]),
+                    ["bronze.data_raw", "gold.data_summary", "silver.data_clean"],
+                )
+                self.assertEqual(V.get_vector_stats()["totalChunks"], 1)
+                self.assertEqual(len(L.read_ingest_logs()), 1)
+
+                # Warm container check: unchanged manifest skips downloading bundle tar.gz again.
+                bundle_reads_before = sum(1 for p in get_calls if p.startswith("state/bundles/"))
+                self.assertFalse(blob_sync.pull_if_newer())
+                bundle_reads_after = sum(1 for p in get_calls if p.startswith("state/bundles/"))
+                self.assertEqual(bundle_reads_before, bundle_reads_after)
+
+            # Reset on Instance A marks manifest empty; Instance B wipes cleanly on pull.
+            p_a1, p_a2 = point_to(inst_a)
+            with p_a1, p_a2:
+                L.reset_warehouse()
+            p_b1, p_b2 = point_to(inst_b)
+            with p_b1, p_b2:
+                self.assertTrue(blob_sync.pull_if_newer())
+                self.assertEqual(L.get_catalog_summary()["tables"], [])
+                self.assertEqual(V.get_vector_stats()["totalChunks"], 0)
+
+    def test_api_cache_control_no_store(self):
+        from fastapi.testclient import TestClient
+        import main
+
+        client = TestClient(main.app)
+        resp = client.get("/api/overview")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("no-store", resp.headers.get("cache-control", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

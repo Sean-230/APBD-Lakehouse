@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
   EMPTY_OVERVIEW,
   fetchCatalog,
@@ -20,6 +20,7 @@ interface LakehouseContextValue {
   backendOnline: boolean;
   error: string | null;
   searchQuery: string;
+  refreshTick: number;
   setSearchQuery: (q: string) => void;
   refreshAll: () => Promise<void>;
   handleReset: () => Promise<void>;
@@ -35,24 +36,32 @@ export function LakehouseProvider({ children }: { children: React.ReactNode }) {
   const [backendOnline, setBackendOnline] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const [refreshTick, setRefreshTick] = useState(0);
+  const refreshSeqRef = useRef(0);
 
   const refreshAll = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
     try {
       const [ov, logs] = await Promise.all([
         fetchOverview(),
         fetchIngestLogs(),
       ]);
       const cat = ov.catalog ?? (await fetchCatalog());
+      if (seq !== refreshSeqRef.current) return;
       setOverview(ov);
       setCatalog(cat);
       setIngestRecords(logs);
       setBackendOnline(true);
       setError(null);
+      setRefreshTick((t) => t + 1);
     } catch {
+      if (seq !== refreshSeqRef.current) return;
       setBackendOnline(false);
-      setError("Backend FastAPI (port 8000) belum berjalan. Jalankan uvicorn terlebih dahulu.");
+      setError("Layanan backend sedang tidak dapat dihubungi. Muat ulang halaman atau coba lagi sebentar.");
     } finally {
-      setLoading(false);
+      if (seq === refreshSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -75,6 +84,7 @@ export function LakehouseProvider({ children }: { children: React.ReactNode }) {
         backendOnline,
         error,
         searchQuery,
+        refreshTick,
         setSearchQuery,
         refreshAll,
         handleReset,

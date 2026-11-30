@@ -1,3 +1,5 @@
+import { upload } from "@vercel/blob/client";
+
 export type MedallionLayer = "bronze" | "silver" | "gold";
 
 export interface OpdSummaryRow {
@@ -158,10 +160,40 @@ async function parseApiJson(res: Response) {
   }
 }
 
+const BLOB_UPLOAD_THRESHOLD_BYTES = 3.5 * 1024 * 1024;
+
 export async function uploadIngestFile(file: File) {
+  // Vercel Serverless Functions cap request bodies at 4.5 MB, so larger files go straight to Private Blob first.
+  if (file.size > BLOB_UPLOAD_THRESHOLD_BYTES) {
+    const safeName = (file.name || "upload.bin").replace(/[^a-zA-Z0-9._-]+/g, "_");
+    try {
+      const uploaded = await upload(`uploads/${safeName}`, file, {
+        access: "private",
+        handleUploadUrl: "/blob-upload",
+      });
+      const res = await fetch("/api/ingest/blob", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pathname: uploaded.pathname, filename: file.name }),
+      });
+      const data = await parseApiJson(res);
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    } catch (blobErr) {
+      const msg = blobErr instanceof Error ? blobErr.message : String(blobErr);
+      // Fallback to direct multipart upload only when /blob-upload is unconfigured locally (501).
+      if (!msg.includes("belum dikonfigurasi") && !msg.includes("501")) {
+        throw blobErr;
+      }
+    }
+  }
+
   const fd = new FormData();
   fd.append("file", file);
   const res = await fetch("/api/ingest/file", { method: "POST", body: fd });
+  if (res.status === 413) {
+    throw new Error("Ukuran berkas melebihi batas request langsung (4,5 MB). Aktifkan Vercel Blob untuk berkas besar.");
+  }
   const data = await parseApiJson(res);
   if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
   return data;

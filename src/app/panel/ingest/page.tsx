@@ -177,7 +177,7 @@ export default function IngestPage() {
         <div className="mb-4">
           <h2 className="text-[16px] font-semibold">Riwayat Ingestion</h2>
           <p className="text-[12px] text-[var(--faint)] mt-0.5">
-            Tersimpan persisten di <span className="font-mono-code">warehouse/ingest_log.json</span>.
+            Tersimpan persisten di <span className="font-mono-code">log ingestion warehouse</span>.
           </p>
         </div>
         {ingestRecords.length === 0 ? (

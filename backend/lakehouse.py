@@ -28,6 +28,8 @@ from bs4 import BeautifulSoup
 from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.expressions import In
 
+import blob_sync
+
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SEED_DIR = ROOT_DIR / "seed_warehouse"
 _default_warehouse = Path("/tmp/suralake_warehouse") if os.environ.get("VERCEL") else (ROOT_DIR / "warehouse")
@@ -272,8 +274,11 @@ def _write_iceberg_table(
                     with tbl.update_schema() as update:
                         update.union_by_name(arrow_table.schema)
                     tbl = catalog.load_table(identifier)
-                values = set(arrow_table.column(key).to_pylist())
-                tbl.overwrite(arrow_table, overwrite_filter=In(key, values))
+                values = {v for v in arrow_table.column(key).to_pylist() if v is not None}
+                if values:
+                    tbl.overwrite(arrow_table, overwrite_filter=In(key, values))
+                else:
+                    tbl.append(arrow_table)
             elif existing_cols != incoming_cols:
                 tbl = None
             elif identifier.startswith("gold.") and tbl.scan().to_arrow().to_pylist() == arrow_table.to_pylist():
@@ -767,6 +772,11 @@ def _write_generic_bronze(
 
 @_locked
 def ingest_uploaded_file(filename: str, content: bytes) -> dict[str, Any]:
+    with blob_sync.synced_mutation():
+        return _ingest_uploaded_file_locked(filename, content)
+
+
+def _ingest_uploaded_file_locked(filename: str, content: bytes) -> dict[str, Any]:
     ext = Path(filename).suffix.lower()
     if ext not in (".xlsx", ".xlsm", ".csv", ".pdf", *IMAGE_EXTS):
         raise ValueError(f"Format berkas '{ext or filename}' belum didukung.")
@@ -865,13 +875,19 @@ def ingest_uploaded_file(filename: str, content: bytes) -> dict[str, Any]:
         except Exception:
             ocr_status = "PENDING_REVIEW"
 
+        try:
+            rel_raw_path = str(raw_path.relative_to(ROOT_DIR))
+        except ValueError:
+            # Vercel sets WAREHOUSE_DIR under /tmp, outside the code bundle ROOT_DIR.
+            rel_raw_path = str(raw_path.relative_to(WAREHOUSE_DIR))
+
         rec = [
             {
                 "source_file": filename,
                 "file_ext": ext,
                 "size_bytes": len(content),
                 "sha256": sha256[:12],
-                "raw_path": str(raw_path.relative_to(ROOT_DIR)),
+                "raw_path": rel_raw_path,
                 "ocr_text": ocr_text,
                 "ocr_status": ocr_status,
                 "ingested_at": ingested_at,
@@ -903,7 +919,13 @@ def ingest_uploaded_file(filename: str, content: bytes) -> dict[str, Any]:
     return {**res, "log": log_entry}
 
 
+@_locked
 def ingest_web_url(url: str) -> dict[str, Any]:
+    with blob_sync.synced_mutation():
+        return _ingest_web_url_locked(url)
+
+
+def _ingest_web_url_locked(url: str) -> dict[str, Any]:
     _validate_public_url(url)
     ensure_warehouse()
     catalog = get_catalog()
@@ -1157,11 +1179,9 @@ def run_duckdb_sql(query: str, allowed_namespaces: tuple[str, ...] = NAMESPACES)
 
 
 def reset_warehouse() -> dict[str, Any]:
-    from vector_store import _VECTOR_LOCK
-
-    with _WAREHOUSE_LOCK, _VECTOR_LOCK:
+    with blob_sync.synced_mutation(empty_after=True):
         if WAREHOUSE_DIR.exists():
-            # Remove children instead of the mount directory itself (safe with Railway persistent volumes).
+            # Remove children instead of the mount directory itself (safe with mounted volumes).
             for child in list(WAREHOUSE_DIR.iterdir()):
                 if child.is_dir():
                     shutil.rmtree(child)
@@ -1275,58 +1295,61 @@ def get_table_rows(
 
 @_locked
 def create_table_row(namespace: str, table: str, row_data: dict[str, Any]) -> dict[str, Any]:
-    ident, catalog, tbl = _load_existing_table(namespace, table)
-    arrow = tbl.scan().to_arrow()
-    casted = _cast_row_to_schema(row_data, arrow.schema)
-    tbl.append(pa.Table.from_pylist([casted], schema=arrow.schema))
-    snapshot_id = _snapshot_id(tbl)
-    return {
-        "status": "created",
-        "table": ident,
-        "snapshot_id": snapshot_id,
-        "totalRows": arrow.num_rows + 1,
-        "goldRebuilt": _after_row_change(catalog, ident),
-    }
+    with blob_sync.synced_mutation():
+        ident, catalog, tbl = _load_existing_table(namespace, table)
+        arrow = tbl.scan().to_arrow()
+        casted = _cast_row_to_schema(row_data, arrow.schema)
+        tbl.append(pa.Table.from_pylist([casted], schema=arrow.schema))
+        snapshot_id = _snapshot_id(tbl)
+        return {
+            "status": "created",
+            "table": ident,
+            "snapshot_id": snapshot_id,
+            "totalRows": arrow.num_rows + 1,
+            "goldRebuilt": _after_row_change(catalog, ident),
+        }
 
 
 @_locked
 def update_table_row(
     namespace: str, table: str, row_idx: int, row_data: dict[str, Any], snapshot_id: str
 ) -> dict[str, Any]:
-    ident, catalog, tbl = _load_existing_table(namespace, table)
-    schema, rows = _rows_for_edit(tbl, row_idx, snapshot_id)
-    rows[row_idx] = _cast_row_to_schema({**rows[row_idx], **row_data}, schema)
-    tbl.overwrite(pa.Table.from_pylist(rows, schema=schema))
-    new_snapshot = _snapshot_id(tbl)
-    return {
-        "status": "updated",
-        "table": ident,
-        "row_idx": row_idx,
-        "snapshot_id": new_snapshot,
-        "goldRebuilt": _after_row_change(catalog, ident),
-    }
+    with blob_sync.synced_mutation():
+        ident, catalog, tbl = _load_existing_table(namespace, table)
+        schema, rows = _rows_for_edit(tbl, row_idx, snapshot_id)
+        rows[row_idx] = _cast_row_to_schema({**rows[row_idx], **row_data}, schema)
+        tbl.overwrite(pa.Table.from_pylist(rows, schema=schema))
+        new_snapshot = _snapshot_id(tbl)
+        return {
+            "status": "updated",
+            "table": ident,
+            "row_idx": row_idx,
+            "snapshot_id": new_snapshot,
+            "goldRebuilt": _after_row_change(catalog, ident),
+        }
 
 
 @_locked
 def delete_table_row(namespace: str, table: str, row_idx: int, snapshot_id: str) -> dict[str, Any]:
-    ident, catalog, tbl = _load_existing_table(namespace, table)
-    schema, rows = _rows_for_edit(tbl, row_idx, snapshot_id)
-    rows.pop(row_idx)
-    tbl.overwrite(pa.Table.from_pylist(rows, schema=schema))
-    new_snapshot = _snapshot_id(tbl)
-    return {
-        "status": "deleted",
-        "table": ident,
-        "row_idx": row_idx,
-        "remainingRows": len(rows),
-        "snapshot_id": new_snapshot,
-        "goldRebuilt": _after_row_change(catalog, ident),
-    }
+    with blob_sync.synced_mutation():
+        ident, catalog, tbl = _load_existing_table(namespace, table)
+        schema, rows = _rows_for_edit(tbl, row_idx, snapshot_id)
+        rows.pop(row_idx)
+        tbl.overwrite(pa.Table.from_pylist(rows, schema=schema))
+        new_snapshot = _snapshot_id(tbl)
+        return {
+            "status": "deleted",
+            "table": ident,
+            "row_idx": row_idx,
+            "remainingRows": len(rows),
+            "snapshot_id": new_snapshot,
+            "goldRebuilt": _after_row_change(catalog, ident),
+        }
 
 
 def drop_iceberg_table(namespace: str, table: str) -> dict[str, Any]:
     ident = _validate_table_ident(namespace, table)
-    with _WAREHOUSE_LOCK:
+    with blob_sync.synced_mutation():
         catalog = get_catalog()
         if not catalog.table_exists(ident):
             raise ValueError(f"Tabel {ident} tidak ditemukan.")
@@ -1367,7 +1390,14 @@ def _convert_numeric_columns(rows: list[dict[str, Any]]) -> None:
 def promote_bronze_to_silver(
     source_table: str, target_table: str | None = None
 ) -> dict[str, Any]:
-    """Read a Bronze Iceberg table, clean/standardize it, write to Silver, and rebuild Gold."""
+    """Read a Bronze Iceberg table, clean/standardize it, write to Silver."""
+    with blob_sync.synced_mutation():
+        return _promote_bronze_to_silver_locked(source_table, target_table)
+
+
+def _promote_bronze_to_silver_locked(
+    source_table: str, target_table: str | None = None
+) -> dict[str, Any]:
     if not source_table.startswith("bronze."):
         raise ValueError("Source table harus berada di namespace bronze (contoh: bronze.nama_raw).")
     catalog = get_catalog()
@@ -1514,9 +1544,10 @@ def promote_bronze_to_silver(
 
 @_locked
 def rebuild_gold() -> dict[str, Any]:
-    catalog = get_catalog()
-    res = _rebuild_gold_layers(catalog)
-    return {"status": "rebuilt", "layers_written": res}
+    with blob_sync.synced_mutation():
+        catalog = get_catalog()
+        res = _rebuild_gold_layers(catalog)
+        return {"status": "rebuilt", "layers_written": res}
 
 
 def _default_gold_target(silver_table: str) -> str:
@@ -1528,6 +1559,13 @@ def promote_silver_to_gold(
     source_table: str, target_table: str | None = None
 ) -> dict[str, Any]:
     """Promote a Silver Iceberg table to Gold (curated summary)."""
+    with blob_sync.synced_mutation():
+        return _promote_silver_to_gold_locked(source_table, target_table)
+
+
+def _promote_silver_to_gold_locked(
+    source_table: str, target_table: str | None = None
+) -> dict[str, Any]:
     if not source_table.startswith("silver."):
         raise ValueError("Source table harus berada di namespace silver (contoh: silver.nama_clean).")
     catalog = get_catalog()
@@ -1618,9 +1656,10 @@ def save_sql_as_gold(query: str, table_name: str) -> dict[str, Any]:
         raise ValueError("Nama tabel Gold tidak valid.")
     target_id = f"gold.{clean_name}"
 
-    catalog = get_catalog()
-    with _sql_sandbox(catalog) as con:
-        out_arrow = con.sql(q).to_arrow_table()
+    with blob_sync.synced_mutation():
+        catalog = get_catalog()
+        with _sql_sandbox(catalog) as con:
+            out_arrow = con.sql(q).to_arrow_table()
 
-    written = _write_iceberg_table(catalog, target_id, out_arrow, mode="overwrite")
-    return {"status": "saved", **written}
+        written = _write_iceberg_table(catalog, target_id, out_arrow, mode="overwrite")
+        return {"status": "saved", **written}

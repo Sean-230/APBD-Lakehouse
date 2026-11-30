@@ -15,10 +15,12 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+import blob_sync
 from lakehouse import (
     NAMESPACES,
     ROOT_DIR,
     WAREHOUSE_DIR,
+    _WAREHOUSE_LOCK,
     _read_table_arrow,
     ensure_warehouse,
     get_catalog,
@@ -376,7 +378,7 @@ def index_table_to_vectors(full_name: str) -> dict[str, Any]:
     """Build or refresh local vector embeddings for a single Gold Iceberg table."""
     if not full_name.startswith("gold."):
         raise ValueError("Hanya tabel pada layer Gold (gold.*) yang boleh di-vectorize. Promosikan ke Gold terlebih dahulu.")
-    with _VECTOR_LOCK:
+    with blob_sync.synced_mutation():
         t0 = time.perf_counter()
         catalog = get_catalog()
         arrow = _read_table_arrow(catalog, full_name)
@@ -413,7 +415,7 @@ EXCLUDED_AUTO_VECTOR_TABLES = {
 
 def rebuild_all_vectors() -> dict[str, Any]:
     """Index ONLY curated Gold Iceberg tables into the local vector store."""
-    with _VECTOR_LOCK:
+    with blob_sync.synced_mutation():
         t0 = time.perf_counter()
         catalog = get_catalog()
 
@@ -468,7 +470,8 @@ def search_vectors(query: str, top_k: int = 6) -> dict[str, Any]:
     if not q:
         return {"query": "", "results": [], "elapsedMs": 0}
     t0 = time.perf_counter()
-    table = pq.read_table(VECTOR_STORE_PATH) if VECTOR_STORE_PATH.exists() else None
+    with _WAREHOUSE_LOCK, _VECTOR_LOCK:
+        table = pq.read_table(VECTOR_STORE_PATH) if VECTOR_STORE_PATH.exists() else None
     if table is None or table.num_rows == 0:
         return {"query": q, "results": [], "elapsedMs": 0, "empty": True}
 
@@ -507,15 +510,18 @@ def search_vectors(query: str, top_k: int = 6) -> dict[str, Any]:
 
 
 def get_vector_stats() -> dict[str, Any]:
-    catalog = get_catalog()
-    active_gold = {f"gold.{t}" for _, t in catalog.list_tables("gold")}
-    if not VECTOR_STORE_PATH.exists():
-        return {"totalChunks": 0, "sizeKb": 0.0, "model": _active_embed_model(), "sources": []}
+    with _WAREHOUSE_LOCK, _VECTOR_LOCK:
+        catalog = get_catalog()
+        active_gold = {f"gold.{t}" for _, t in catalog.list_tables("gold")}
+        if not VECTOR_STORE_PATH.exists():
+            return {"totalChunks": 0, "sizeKb": 0.0, "model": _active_embed_model(), "sources": []}
+        meta = pq.read_table(VECTOR_STORE_PATH, columns=["source", "layer"]).to_pylist()
+        needs_prune = any(str(r.get("source") or "") not in active_gold for r in meta)
 
-    meta = pq.read_table(VECTOR_STORE_PATH, columns=["source", "layer"]).to_pylist()
     # Auto-prune stale vectors from dropped Gold tables without loading embeddings unless pruning is needed
-    if any(str(r.get("source") or "") not in active_gold for r in meta):
-        with _VECTOR_LOCK:  # read again inside the lock so a running index job is not overwritten
+    if needs_prune:
+        with blob_sync.synced_mutation():
+            catalog = get_catalog()
             active_gold = {f"gold.{t}" for _, t in catalog.list_tables("gold")}
             records = [r for r in _read_existing_vectors() if str(r.get("source") or "") in active_gold]
             _write_vectors(records)
@@ -527,7 +533,8 @@ def get_vector_stats() -> dict[str, Any]:
         if src not in by_source:
             by_source[src] = {"source": src, "layer": r.get("layer", "gold"), "chunks": 0}
         by_source[src]["chunks"] += 1
-    size_kb = round(VECTOR_STORE_PATH.stat().st_size / 1024, 1) if VECTOR_STORE_PATH.exists() else 0.0
+    with _WAREHOUSE_LOCK, _VECTOR_LOCK:
+        size_kb = round(VECTOR_STORE_PATH.stat().st_size / 1024, 1) if VECTOR_STORE_PATH.exists() else 0.0
     return {
         "totalChunks": len(meta),
         "sizeKb": size_kb,
@@ -539,7 +546,7 @@ def get_vector_stats() -> dict[str, Any]:
 def remove_table_vectors(full_name: str) -> int:
     import pyarrow.compute as pc
 
-    with _VECTOR_LOCK:
+    with blob_sync.synced_mutation():
         if not VECTOR_STORE_PATH.exists():
             return 0
         tbl = pq.read_table(VECTOR_STORE_PATH)
@@ -556,7 +563,7 @@ def remove_table_vectors(full_name: str) -> int:
 
 
 def clear_all_vectors() -> dict[str, Any]:
-    with _VECTOR_LOCK:
+    with blob_sync.synced_mutation():
         removed = 0
         if VECTOR_STORE_PATH.exists():
             try:

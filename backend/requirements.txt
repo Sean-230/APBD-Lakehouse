@@ -10,3 +10,4 @@ httpx>=0.28.0
 beautifulsoup4>=4.13.0
 fastembed>=0.5.0
 rapidocr-onnxruntime>=1.4.0
+vercel-blob>=0.6.2
