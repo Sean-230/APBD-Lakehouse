@@ -60,7 +60,7 @@ class _GeminiEmbedder:
         self.model = model
         self.url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{self.model}:batchEmbedContents?key={self.api_key}"
+            f"{self.model}:batchEmbedContents"
         )
 
     def embed(self, texts: list[str], batch_size: int = 100) -> list[list[float]]:
@@ -86,7 +86,8 @@ class _GeminiEmbedder:
                 last_err: Exception | None = None
                 for attempt in range(5):
                     try:
-                        resp = client.post(self.url, json=payload)
+                        # Key in a header: error messages include the URL and reach API responses.
+                        resp = client.post(self.url, json=payload, headers={"x-goog-api-key": self.api_key})
                         if resp.status_code == 429:
                             retry_after = resp.headers.get("retry-after")
                             wait_s = float(retry_after) if retry_after and retry_after.replace(".", "", 1).isdigit() else min(65, 15 * (attempt + 1))
@@ -164,7 +165,7 @@ def extract_image_ocr(image_path: Path) -> str:
             return ""
         mime = mimetypes.guess_type(str(image_path))[0] or "image/png"
         b64 = base64.b64encode(image_path.read_bytes()).decode("ascii")
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key={api_key}"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
         payload = {
             "contents": [
                 {
@@ -176,7 +177,7 @@ def extract_image_ocr(image_path: Path) -> str:
             ]
         }
         try:
-            resp = httpx.post(url, json=payload, timeout=30.0)
+            resp = httpx.post(url, json=payload, timeout=30.0, headers={"x-goog-api-key": api_key})
             if resp.status_code >= 400:
                 return ""
             parts = resp.json().get("candidates", [{}])[0].get("content", {}).get("parts", [])
@@ -231,7 +232,7 @@ def _build_chunks_for_table(full_name: str, arrow: pa.Table) -> list[dict[str, s
             txt = (
                 f"Ringkasan APBD Perangkat Daerah {r.get('nama_opd', '')}: "
                 f"Total Alokasi {_fmt_rp(r.get('alokasi_rp'))}, "
-                f"Total Realisasi {_fmt_rp(r.get('total_realisasi_rp'))}, "
+                f"Progress Realisasi {_fmt_rp(r.get('progress_realisasi_rp'))} ({r.get('serapan_progress_pct', 'belum tersedia')}%), "
                 f"SP2D {_fmt_rp(r.get('sp2d_rp'))} ({'belum tersedia' if pct is None else f'{pct}%'}), "
                 f"Sub-kegiatan: {r.get('jumlah_sub_kegiatan', 0)}, "
                 f"Paket pekerjaan: {r.get('jumlah_pekerjaan', 0)}, "

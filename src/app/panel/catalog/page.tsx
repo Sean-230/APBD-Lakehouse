@@ -26,7 +26,7 @@ export default function CatalogPage() {
   const [selectedName, setSelectedName] = useState<string>("");
 
   // CRUD & Data Explorer state
-  const [tableData, setTableData] = useState<TableRowsResponse | null>(null);
+  const [loaded, setTableData] = useState<TableRowsResponse | null>(null);
   const [loadingRows, setLoadingRows] = useState(false);
   const [rowSearch, setRowSearch] = useState("");
   const [offset, setOffset] = useState(0);
@@ -51,6 +51,14 @@ export default function CatalogPage() {
 
   const selected =
     catalog.tables.find((t) => t.name === selectedName) ?? filtered[0] ?? null;
+
+  // Never show (or edit with) the previous table's columns while the next one is loading.
+  const tableData = loaded && loaded.table === selected?.name ? loaded : null;
+
+  useEffect(() => {
+    setOffset(0);
+    setRowSearch("");
+  }, [selected?.name]);
 
   const loadRows = useCallback(
     async (tableName: string, nextOffset: number, nextSearch: string) => {
@@ -82,7 +90,7 @@ export default function CatalogPage() {
     }
     let cancelled = false;
     setLoadingRows(true);
-    fetchTableRows(selected.name, {
+    const load = () => fetchTableRows(selected.name, {
       limit: PAGE_SIZE,
       offset,
       search: rowSearch,
@@ -102,8 +110,11 @@ export default function CatalogPage() {
       .finally(() => {
         if (!cancelled) setLoadingRows(false);
       });
+    // Wait for typing to pause before rescanning the table.
+    const timer = setTimeout(load, rowSearch ? 300 : 0);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, [selected?.name, selected?.snapshotId, offset, rowSearch]);
 
@@ -174,6 +185,8 @@ export default function CatalogPage() {
         type: "err",
         text: err instanceof Error ? err.message : "Gagal menyimpan baris.",
       });
+      // After a version conflict the open form is stale: close it so the error is visible.
+      if (modalMode === "edit") setModalMode(null);
       await loadRows(selected.name, offset, rowSearch);
     } finally {
       setBusyAction(false);
@@ -266,7 +279,7 @@ export default function CatalogPage() {
         type: "err",
         text: err instanceof Error ? err.message : "Gagal mempromosikan ke Silver.",
       });
-      throw err;
+      throw err; // the flow canvas needs to know it failed
     } finally {
       setBusyAction(false);
     }
@@ -297,7 +310,7 @@ export default function CatalogPage() {
         type: "err",
         text: err instanceof Error ? err.message : "Gagal mempromosikan ke Gold.",
       });
-      throw err;
+      throw err; // the flow canvas needs to know it failed
     } finally {
       setBusyAction(false);
     }
@@ -407,7 +420,7 @@ export default function CatalogPage() {
         onVectorUpdated={(msg, type = "ok") => setNotice({ type, text: msg })}
       />
 
-      <div className="flex items-center gap-5 border-b border-[var(--border)]" role="tablist">
+      <div className="flex items-center gap-5 border-b border-[var(--border)] overflow-x-auto whitespace-nowrap" role="tablist">
         {(
           [
             { id: "all", label: `Semua (${catalog.tables.length})` },
@@ -471,7 +484,7 @@ export default function CatalogPage() {
                         }`}
                       >
                         <td className="font-mono-code text-[13px] font-medium py-3 pr-3">
-                          {t.name}
+                          <button type="button" className="cursor-pointer text-left">{t.name}</button>
                         </td>
                         <td className="py-3 pr-3">
                           <span className={`text-[12px] font-medium px-2 py-0.5 rounded capitalize ${layerBadge(t.layer)}`}>
@@ -513,7 +526,7 @@ export default function CatalogPage() {
                     <button
                       type="button"
                       disabled={busyAction}
-                      onClick={() => handlePromoteToSilver()}
+                      onClick={() => handlePromoteToSilver().catch(() => {})}
                       className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-[var(--primary)] text-[var(--primary-ink)] text-[13px] font-medium hover:bg-[#2a2d30] disabled:opacity-60 cursor-pointer"
                     >
                       <span>Promote ke Silver</span>
@@ -524,7 +537,7 @@ export default function CatalogPage() {
                     <button
                       type="button"
                       disabled={busyAction}
-                      onClick={() => handlePromoteToGold()}
+                      onClick={() => handlePromoteToGold().catch(() => {})}
                       className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-[var(--primary)] text-[var(--primary-ink)] text-[13px] font-medium hover:bg-[#2a2d30] disabled:opacity-60 cursor-pointer"
                     >
                       <span>Promote ke Gold</span>
@@ -753,6 +766,7 @@ export default function CatalogPage() {
           className="fixed inset-0 z-50 bg-black/30 flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
+          onKeyDown={(e) => e.key === "Escape" && setModalMode(null)}
         >
           <div className="bg-white border border-[var(--border)] rounded-lg w-full max-w-2xl max-h-[85vh] flex flex-col shadow-lg">
             <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border)]">
@@ -814,6 +828,11 @@ export default function CatalogPage() {
                 ))}
               </div>
 
+              {notice?.type === "err" && (
+                <p role="alert" className="px-5 py-2 text-[13px] bg-[var(--pill-negative-bg)] text-[var(--pill-negative-ink)]">
+                  {notice.text}
+                </p>
+              )}
               <div className="flex items-center justify-end gap-2 px-5 py-3.5 border-t border-[var(--border)] bg-[var(--ground)]">
                 <button
                   type="button"

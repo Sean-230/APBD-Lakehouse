@@ -14,13 +14,12 @@ export default function IngestPage() {
   const [busy, setBusy] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files || files.length === 0) return;
+  const uploadFiles = async (files: File[]) => {
+    if (files.length === 0 || busy) return;
     setBusy(true);
     setLogs([]);
 
-    for (const file of Array.from(files)) {
+    for (const file of files) {
       setLogs((prev) => [...prev, `[Upload] Mengirim ${file.name} (${(file.size / 1024).toFixed(1)} KB) ke FastAPI...`]);
       try {
         const res = await uploadIngestFile(file);
@@ -41,7 +40,12 @@ export default function IngestPage() {
 
     await refreshAll();
     setBusy(false);
-    e.target.value = "";
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const input = e.target;
+    await uploadFiles(Array.from(input.files ?? []));
+    input.value = "";
   };
 
   const handleWebScrape = async () => {
@@ -115,7 +119,12 @@ export default function IngestPage() {
         <section className="bg-white border border-[var(--border)] rounded-lg p-5">
           <label
             htmlFor="fileUpload"
-            className={`flex flex-col items-center justify-center gap-2 border border-dashed border-[var(--control)] rounded-lg p-8 bg-[var(--ground)] hover:bg-[var(--raised)] transition-colors ${
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              uploadFiles(Array.from(e.dataTransfer.files));
+            }}
+            className={`focus-within:outline-2 focus-within:outline-[var(--accent)] flex flex-col items-center justify-center gap-2 border border-dashed border-[var(--control)] rounded-lg p-8 bg-[var(--ground)] hover:bg-[var(--raised)] transition-colors ${
               busy ? "opacity-60 pointer-events-none" : "cursor-pointer"
             }`}
           >
@@ -148,6 +157,8 @@ export default function IngestPage() {
           <div className="flex flex-col sm:flex-row gap-2">
             <input
               type="url"
+              aria-label="Alamat halaman web"
+              onKeyDown={(e) => e.key === "Enter" && handleWebScrape()}
               value={urlInput}
               onChange={(e) => setUrlInput(e.target.value)}
               placeholder="https://surabaya.go.id/..."
@@ -168,7 +179,7 @@ export default function IngestPage() {
       {logs.length > 0 && (
         <div className="bg-[var(--ground)] border border-[var(--border)] rounded-lg px-4 py-3 font-mono-code text-[12px] text-[var(--text)] flex flex-col gap-1">
           {logs.map((l, i) => (
-            <div key={i}>{l}</div>
+            <div key={i} className="break-all">{l}</div>
           ))}
         </div>
       )}

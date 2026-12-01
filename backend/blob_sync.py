@@ -311,6 +311,12 @@ def synced_mutation(*, empty_after: bool = False):
             yield
             if depth == 0 and is_enabled():
                 push_warehouse(empty=_state.empty_after)
+        except BaseException:
+            # Local files may be half-written: forget the version so the next pull restores the saved state.
+            if depth == 0 and is_enabled():
+                _memory_versions.pop(L.WAREHOUSE_DIR, None)
+                (L.WAREHOUSE_DIR / _VERSION_FILE).unlink(missing_ok=True)
+            raise
         finally:
             _state.depth = depth
             if depth == 0:

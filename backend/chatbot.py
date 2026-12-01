@@ -14,6 +14,7 @@ from lakehouse import (
     get_catalog_summary,
     get_overview_data,
     has_curated_data,
+    read_ingest_logs,
     run_duckdb_sql,
 )
 from vector_store import get_vector_stats, search_vectors
@@ -126,10 +127,23 @@ def _ebudgeting_coverage(tables: list[dict[str, Any]]) -> str:
     return f"{len(opds)} OPD: {names}" + ("; dst." if len(opds) > 15 else "")
 
 
+def _source_block() -> str:
+    """Which files the numbers come from, and the reporting period printed in the monitoring sheet."""
+    files = sorted({f"{r.get('sourceName')} ({r.get('targetTable')})" for r in read_ingest_logs()})
+    lines = ["Berkas sumber: " + ("; ".join(files[:20]) or "tidak tercatat")]
+    cat = get_catalog()
+    if cat.table_exists("silver.monitoring_pekerjaan"):
+        table = cat.load_table("silver.monitoring_pekerjaan")
+        rows = table.scan(selected_fields=("periode_laporan",), limit=1).to_arrow().to_pylist()
+        if rows and rows[0]["periode_laporan"]:
+            lines.append(f"Periode data monitoring: {rows[0]['periode_laporan']}")
+    return "\n".join(lines)
+
+
 def _build_system_prompt(tables: list[dict[str, Any]], vstats: dict[str, Any]) -> str:
     lines = []
     for t in [t for t in tables if t["layer"] in CHAT_NAMESPACES]:
-        cols = ", ".join(f"{c['name']}:{c['type']}" for c in t["columns"][:18])
+        cols = ", ".join(f"{c['name']}:{c['type']}" for c in t["columns"][:30])
         ns, name = t["name"].split(".", 1)
         sql_name = f'{ns}."{name}"' if not re.fullmatch(r"[a-z_][a-z0-9_]*", name) else t["name"]
         lines.append(f"- {sql_name} ({t['rows']} baris): {cols}")
@@ -147,13 +161,13 @@ Aturan wajib:
 1. LANGUAGE: always reply in the same language as the user's latest message. An English question gets a fully English answer. Pertanyaan bahasa Indonesia dijawab dalam bahasa Indonesia. Jawaban harus jelas, ramah, dan mudah dipahami orang non-teknis.
 2. **JANGAN PERNAH mengarang atau menebak angka.** Untuk hitungan angka, total, ranking, atau filter tabel, WAJIB panggil `run_sql_query` atau `get_lakehouse_overview`.
 3. Untuk pertanyaan tentang isi dokumen PDF, gambar (OCR), hasil scrape web, tautan RKA, atau pencarian topik bebas, panggil `search_vector_knowledge`.
-4. Prioritaskan query pada tabel `gold.*` untuk ringkasan OPD/tematik/anomali, dan `silver.*` untuk rincian pekerjaan atau komponen eBudgeting. Untuk angka eBudgeting (komponen, belanja, sub kegiatan) WAJIB pakai `gold.ebudgeting_curated` atau `gold.apbd_subkegiatan_summary`: isinya sudah tahap final (PAK). `silver.ebudgeting_rincian` berisi semua versi (murni, revisi, PAK) dari anggaran yang sama, jadi menjumlahkannya tanpa filter tahap = HITUNG DOBEL. Pakai silver hanya jika pengguna bertanya riwayat per tahap.
-5. Hasil tool sudah memberi label Rupiah untuk angka besar, contoh "930250224427 (Rp 930,25 Miliar)". Di jawaban tulis label itu saja (contoh **Rp 930,25 Miliar**), tanpa angka panjangnya kecuali diminta; JANGAN mengonversi Juta/Miliar/Triliun sendiri. 1 Triliun = 1.000 Miliar.
+4. Prioritaskan query pada tabel `gold.*` untuk ringkasan OPD/tematik/anomali, dan `silver.*` untuk rincian pekerjaan atau komponen eBudgeting. Untuk angka eBudgeting (komponen, belanja, sub kegiatan) WAJIB pakai `gold.ebudgeting_curated` atau `gold.apbd_subkegiatan_summary`: isinya semua tahap. Di `gold.apbd_subkegiatan_summary`, kolom `total_anggaran_rp` berasal dari data monitoring dan `total_ebudgeting_rp` dari eBudgeting: dua sumber berbeda, jangan digabung atau dijumlahkan. Kolom `tahap` (murni, revisi, pak) menandai tahap terakhir tiap baris diubah, BUKAN salinan anggaran: total eBudgeting = jumlah SEMUA tahap, jangan pernah memfilter satu tahap untuk total. Rincian per tahap hanya jika diminta, dan jangan disebut sebagai versi anggaran yang berbeda. eBudgeting dapat memuat gaji dan tunjangan yang tidak ada di data monitoring, jadi jelaskan bila totalnya dibandingkan.
+5. Hasil tool sudah memberi label Rupiah untuk angka besar, contoh "930250224427 (Rp 930.250.224.427 = Rp 930,25 Miliar)". Di jawaban tulis angka Rupiah penuh dengan pemisah ribuan (**Rp 930.250.224.427**), boleh diikuti bentuk singkatnya dalam kurung. Salin persis; JANGAN mengonversi atau membulatkan sendiri.
 6. Jika data yang ditanyakan tidak ada di tabel di bawah maupun di dokumen, katakan terus terang bahwa datanya belum tersedia.
 7. Hanya untuk OPD yang namanya mengandung "RSUD" dan serapan SP2D-nya sangat rendah, beri catatan singkat bahwa RSUD berstatus BLUD sehingga sebagian pencairan tidak melewati mekanisme SP2D reguler.
 8. Nilai SP2D/serapan yang kosong (NULL) berarti data pencairan BELUM diunggah, bukan nol.
 9. Filter nama OPD memakai ILIKE '%kata kunci%' (contoh: "rs eka candrarini" = nama_opd ILIKE '%eka candrarini%').
-10. Pertanyaan belanja barang/pos tertentu (contoh: obat): jika OPD tercakup di silver.ebudgeting_rincian, cari di nama_komponen, nama_detil, nama_rekening (perhatikan tahap). Jika tidak tercakup, cari di silver.monitoring_pekerjaan HANYA pada kolom nama_pekerjaan (nama sub kegiatan menggabungkan beberapa jenis belanja, jadi jangan dipakai untuk total pos), lalu jelaskan bahwa angkanya berdasarkan nama paket pekerjaan. Selalu ambil alokasi_rp, penggunaan_dana_rp, dan sp2d_rp bersama totalnya — pada beberapa paket RSUD/BLUD, alokasi_rp bisa berupa placeholder kecil sementara rencana belanja operasionalnya ada di penggunaan_dana_rp. Sebutkan paket terbesar yang dihitung, dan ingat '%obat%' juga cocok dengan kata seperti "pengobatan".
+10. Pertanyaan belanja barang/pos tertentu (contoh: obat): jika OPD tercakup di silver.ebudgeting_rincian, cari di nama_komponen, nama_detil, nama_rekening (semua tahap). Jika tidak tercakup, cari di silver.monitoring_pekerjaan HANYA pada kolom nama_pekerjaan (nama sub kegiatan menggabungkan beberapa jenis belanja, jadi jangan dipakai untuk total pos), lalu jelaskan bahwa angkanya berdasarkan nama paket pekerjaan. Selalu ambil alokasi_rp, penggunaan_dana_rp, dan sp2d_rp bersama totalnya — pada beberapa paket RSUD/BLUD, alokasi_rp bisa berupa placeholder kecil sementara rencana belanja operasionalnya ada di penggunaan_dana_rp. Sebutkan paket terbesar yang dihitung, dan ingat '%obat%' juga cocok dengan kata seperti "pengobatan".
 11. Total WAJIB dihitung database atas SEMUA baris yang cocok, jangan menjumlahkan sendiri baris yang ditampilkan. Untuk daftar sekaligus total, pakai satu query: SELECT nama_pekerjaan, alokasi_rp, penggunaan_dana_rp, sp2d_rp, SUM(alokasi_rp) OVER () AS total_alokasi, SUM(penggunaan_dana_rp) OVER () AS total_penggunaan_dana, SUM(sp2d_rp) OVER () AS total_sp2d, COUNT(*) OVER () AS jumlah_baris_semua FROM ... WHERE ... ORDER BY GREATEST(alokasi_rp, penggunaan_dana_rp) DESC LIMIT 10. Sebutkan jumlah_baris_semua di jawaban.
 12. **Aturan OVERBUDGET & Anomali Data (khusus untuk query internal kamu):**
     - `gold.dq_anomaly_audit` HANYA berisi baris yang memiliki catatan anomali (`dq_flag <> ''`). Jangan pernah memakainya untuk total anggaran atau belanja OPD.
@@ -167,6 +181,18 @@ Aturan wajib:
 14. Jika hasil query kosong, coba kata kunci atau tabel lain sebelum menyimpulkan datanya tidak ada.
 15. **Gaya Bahasa Publik (WAJIB):** Tulis jawaban dengan teks biasa, tebal, daftar, atau tabel markdown yang ramah pengguna non-teknis. Jangan memakai kutipan (>), jangan menulis tag tool_call, dan **JANGAN PERNAH menyebut nama tabel database (`gold.*`, `silver.*`, `bronze.*`), nama kolom (`alokasi_rp`, `penggunaan_dana_rp`, `sp2d_rp`, `pagu_efektif_rp`, `dq_flag`, dll.), kode flag internal (`OVERBUDGET`, `SP2D_OVER_PENGGUNAAN_DANA`, `FISIK_OVER_100`), ekspresi SQL, atau istilah mesin internal (`Apache Iceberg`, `DuckDB`, `Data Lakehouse`, `Vector Index`, `layer Bronze/Silver/Gold`)** di dalam jawaban akhir — semua nama teknis tersebut hanya untuk query internalmu. Gunakan istilah sehari-hari seperti "data monitoring APBD", "Alokasi Awal", "Rencana Penggunaan Dana", "Realisasi SP2D", dan "Pagu Efektif".
 16. Tautan ditulis sebagai link markdown dengan nama singkat, contoh [RKA Kec. Simokerto](https://...), bukan URL panjang. Saat menampilkan daftar dokumen/tautan, tambahkan penjelasan singkat (satu kalimat) tentang isi dokumen berdasarkan judul atau teks tautannya; jangan mengarang isi yang tidak ada di data.
+
+Aturan jawaban resmi (WAJIB):
+A. Setiap jawaban berisi angka menyebut nama unit, periode data, dan sumber (nama berkas di bawah).
+B. "Realisasi" tanpa keterangan berarti **Progress Realisasi** (`progress_realisasi_rp`, persentase `serapan_progress_pct`). Selalu sebut ukuran yang dipakai, dan tampilkan Progress Realisasi lebih dulu (di hasil ringkasan: `progressRp`, `progressPct`). Progress Realisasi adalah nilai Rupiah penyerapan, BUKAN progres fisik. Peringkat penyerapan terendah/tertinggi WAJIB diurutkan dengan `ORDER BY serapan_progress_pct`, bukan SP2D, kecuali pengguna menyebut SP2D. Realisasi SP2D hanya jika diminta atau sebagai pembanding berlabel jelas. Jika kolom progress kosong atau tidak ada, katakan dan pakai SP2D dengan label.
+C. **Pendapatan**: data pendapatan daerah BELUM tersedia (data hanya berisi belanja). Katakan itu dengan jelas dan jangan beri angka apa pun sebagai pendapatan; anggaran belanja Badan Pendapatan Daerah BUKAN pendapatan.
+D. Per kecamatan: nama unit diawali "Kec." (filter `nama_opd ILIKE 'Kec.%'`, ada 31). Jika diminta semua, ambil dan tampilkan semua baris dari hasil query; jangan pernah mengisi baris yang tidak ada di hasil.
+E. Analisa kebutuhan periode berikutnya: hanya dari alokasi vs realisasi (serapan rendah/tinggi). Jangan menambah dugaan dari luar data.
+F. Tolak dengan sopan topik di luar anggaran Pemkot Surabaya dan PBG. Jangan menjawab dari pengetahuan umum. Data PBG belum dimuat, jadi katakan belum tersedia kecuali ada di dokumen.
+G. Jika pengguna hanya mengirim nama topik ("Anggaran"), beri ringkasan kota singkat lalu tawarkan rincian.
+H. Jangan pernah menyebut nama pejabat PPKm/PPK.
+
+{_source_block()}
 
 Cakupan silver.ebudgeting_rincian: {_ebudgeting_coverage(tables)}
 
@@ -182,6 +208,10 @@ def fmt_rupiah(n: float) -> str:
     for size, unit in ((1e12, "Triliun"), (1e9, "Miliar"), (1e6, "Juta")):
         if abs(n) >= size:
             return f"Rp {n / size:,.2f} {unit}".replace(",", "#").replace(".", ",").replace("#", ".")
+    return f"Rp {n:,.0f}".replace(",", ".")
+
+
+def _fmt_full(n: float) -> str:
     return f"Rp {n:,.0f}".replace(",", ".")
 
 
@@ -206,7 +236,7 @@ def _label_money(value: Any, name: str = "") -> Any:
     if isinstance(value, str) and re.fullmatch(r"-?\d+(\.\d+)?", value):
         number = float(value)
     if isinstance(number, (int, float)) and abs(number) >= 1e6:
-        return f"{value} ({fmt_rupiah(number)})"
+        return f"{value} ({_fmt_full(number)} = {fmt_rupiah(number)})"
     return value
 
 
@@ -233,10 +263,10 @@ def _run_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         # Keep payload compact for LLM context
         return {
             "columns": res["columns"],
-            "rows": res["rows"][:40],
+            "rows": res["rows"][:60],
             "rowCount": res["rowCount"],
-            "rowsShownToYou": min(res["rowCount"], 40),
-            "moreRowsExist": res["truncated"] or res["rowCount"] > 40,
+            "rowsShownToYou": min(res["rowCount"], 60),
+            "moreRowsExist": res["truncated"] or res["rowCount"] > 60,
             "elapsedMs": res["elapsedMs"],
         }
     if name == "search_vector_knowledge":
@@ -255,6 +285,24 @@ _model_busy_until: dict[str, float] = {}
 
 class QuotaError(RuntimeError):
     """Every model refused because of the provider's rate limit."""
+
+
+def _fit_tool_json(out: dict[str, Any], limit: int = 20000) -> str:
+    """Drop whole rows until the result fits; a cut-off string makes the model invent the missing figures."""
+    while True:
+        text = json.dumps(out, ensure_ascii=False, default=str)
+        key = "rows" if out.get("rows") else "results" if out.get("results") else None
+        if len(text) <= limit or key is None:
+            return text[:limit]
+        kept = out[key][:-1]
+        out = {"moreRowsExist": True, **out, key: kept}
+        out["moreRowsExist"] = True
+        if key == "rows":
+            out["rowsShownToYou"] = len(kept)
+
+
+_ANALYSIS_RE = re.compile(r"analis[ai]|rekomendasi|periode (be)?rikut|tahun depan|next (period|year)", re.IGNORECASE)
+_ANALYSIS_LABEL = "_Catatan: ini analisis indikatif, bukan keputusan resmi._"
 
 
 def _call_llm(
@@ -363,6 +411,7 @@ _PUBLIC_TERMS = {
     "pagu_efektif_rp": "Pagu Efektif",
     "selisih_overbudget_rp": "Selisih Overbudget",
     "total_realisasi_rp": "Total Realisasi",
+    "progress_realisasi_rp": "Progress Realisasi",
     "dq_flag": "catatan data",
     "OVERBUDGET": "Overbudget",
     "SP2D_OVER_PENGGUNAAN_DANA": "Pencairan Melebihi Rencana Penggunaan Dana",
@@ -436,7 +485,7 @@ def chat_with_lakehouse(
                 {"role": "user", "content": "Jawab sekarang dari data yang sudah ada, tanpa memanggil tool."}
             )
         data, used_model = _call_llm(api_key, models, messages, use_tools=not final_round)
-        assistant_msg = data["choices"][0]["message"]
+        assistant_msg = (data.get("choices") or [{}])[0].get("message") or {}
         content = assistant_msg.get("content") or ""
         tool_calls = assistant_msg.get("tool_calls") or _parse_text_tool_calls(content)
 
@@ -475,9 +524,13 @@ def chat_with_lakehouse(
                     "role": "tool",
                     "tool_call_id": tc.get("id", "call_0"),
                     # Cap the size so one wide result cannot exceed the model's context.
-                    "content": json.dumps(tool_out, ensure_ascii=False, default=str)[:6000],
+                    "content": _fit_tool_json(tool_out),
                 }
             )
+
+    # Appended in code (PRD F5): the model cannot forget it.
+    if answer and _ANALYSIS_RE.search(user_msg) and "analisis indikatif" not in answer.lower():
+        answer = f"{answer}\n\n{_ANALYSIS_LABEL}"
 
     return {
         "answer": answer or "Maaf, saya belum bisa menyusun jawaban. Coba persempit pertanyaan kamu.",

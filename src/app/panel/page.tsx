@@ -79,7 +79,7 @@ function AbsorptionRing({ pct }: { pct: number }) {
 }
 
 export default function OverviewPage() {
-  const { overview, loading, error, searchQuery } = useLakehouse();
+  const { overview, loading, searchQuery } = useLakehouse();
   const [viewMode, setViewMode] = useState<"cards" | "table">("cards");
   const [healthFilter, setHealthFilter] = useState<HealthFilter>("all");
   const [showAll, setShowAll] = useState(false);
@@ -150,9 +150,7 @@ export default function OverviewPage() {
             Ikhtisar APBD Surabaya
           </h1>
           <p className="mt-1 text-[14px] text-[var(--muted)]">
-            {error ? (
-              <span className="text-[var(--negative)]">{error}</span>
-            ) : overview.isEmpty ? (
+            {overview.isEmpty ? (
               "Belum ada data di Lakehouse. Unggah berkas Excel/CSV/PDF atau ambil dari website untuk mulai melihat visualisasi."
             ) : !hasSp2d ? (
               <>
@@ -179,6 +177,15 @@ export default function OverviewPage() {
                 </strong>{" "}
                 dan masih tersisa{" "}
                 <strong className="font-medium text-[var(--text)]">{fmtRp(sisaRp)}</strong>.
+                {overview.totals.progressRp != null && (
+                  <>
+                    {" "}Progress realisasi menurut laporan:{" "}
+                    <strong className="font-medium text-[var(--text)]">
+                      {fmtRp(overview.totals.progressRp)} ({fmtPct(overview.totals.progressPct ?? null)})
+                    </strong>
+                    .
+                  </>
+                )}
               </>
             )}
           </p>
@@ -231,9 +238,9 @@ export default function OverviewPage() {
                 </p>
               </div>
 
-              <div className="flex flex-col sm:flex-row items-center gap-5">
+              <div className="flex flex-wrap items-center justify-center gap-5">
                 <AbsorptionRing pct={loading ? 0 : (overview.totals.serapanPct ?? 0)} />
-                <div className="flex-1 w-full flex flex-col gap-2.5 text-[14px]">
+                <div className="flex-1 min-w-[200px] flex flex-col gap-2.5 text-[14px] [&_.tabular-nums]:whitespace-nowrap">
                   <div className="flex items-center justify-between border-b border-[var(--rule)] pb-2">
                     <span className="text-[var(--muted)]">Total Anggaran</span>
                     <span className="font-semibold tabular-nums">
@@ -489,7 +496,7 @@ export default function OverviewPage() {
           {overview.tematik.length > 0 && (
             <section className="bg-white border border-[var(--border)] rounded-lg p-5">
               <div className="mb-4">
-                <h2 className="text-[16px] font-semibold">Fokus Anggaran Prioritas (eBudgeting PAK)</h2>
+                <h2 className="text-[16px] font-semibold">Fokus Anggaran Prioritas (eBudgeting)</h2>
                 <p className="text-[13px] text-[var(--muted)] mt-0.5">
                   Sebaran alokasi untuk program prioritas warga seperti pendidikan, penanganan kemiskinan, dan stunting.
                 </p>

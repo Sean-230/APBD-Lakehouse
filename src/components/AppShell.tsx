@@ -21,6 +21,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const {
     overview,
+    loading,
+    error,
     backendOnline,
     searchQuery,
     setSearchQuery,
@@ -59,6 +61,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     setResetting(true);
     try {
       await handleReset();
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : "Gagal mengosongkan warehouse.");
     } finally {
       setResetting(false);
     }
@@ -141,7 +145,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <span className="hidden sm:inline font-mono-code text-[12px] text-[var(--muted)]">
             {overview.latestSnapshotId
               ? `snap_${overview.latestSnapshotId.slice(-8)}`
-              : "Warehouse kosong"}
+              : loading ? "Memuat..." : "Warehouse kosong"}
           </span>
           <button
             type="button"
@@ -163,7 +167,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       <aside
         className={`flex flex-col gap-0.5 px-3 pt-2 pb-4 bg-[var(--ground)] md:sticky md:top-12 md:h-[calc(100svh-48px)] overflow-y-auto z-40 fixed top-12 bottom-0 left-0 w-[240px] md:w-auto border-r md:border-r-0 border-[var(--border)] transition-transform md:translate-x-0 ${
-          drawerOpen ? "translate-x-0" : "-translate-x-full"
+          drawerOpen ? "translate-x-0" : "-translate-x-full max-md:invisible"
         }`}
       >
         <div className="px-2 mt-1.5 mb-1.5 text-[12px] text-[var(--faint)]">
@@ -227,10 +231,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <div className="flex items-center gap-1.5 text-[var(--text)] font-medium">
             <span
               className={`w-1.5 h-1.5 rounded-full ${
-                backendOnline ? "bg-[var(--positive)]" : "bg-[var(--negative)]"
+                loading ? "bg-[var(--control)]" : backendOnline ? "bg-[var(--positive)]" : "bg-[var(--negative)]"
               }`}
             />
-            <span>{backendOnline ? "PyIceberg · DuckDB" : "Backend Offline"}</span>
+            <span>{loading ? "Memuat..." : backendOnline ? "PyIceberg · DuckDB" : "Backend Offline"}</span>
           </div>
           <div className="text-[12px] text-[var(--faint)] tabular-nums">
             {overview.totals.tableCount} tabel · {overview.totals.opdCount} OPD
@@ -250,7 +254,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </aside>
 
       <main className="framed-sheet col-start-1 md:col-start-2 row-start-2 flex flex-col gap-6">
-        {children}
+        {loading ? (
+          <p role="status" className="text-[14px] text-[var(--muted)]">Memuat data...</p>
+        ) : (
+          <>
+            {error && (
+              <p role="alert" className="rounded-md px-3.5 py-2.5 text-[13px] bg-[var(--pill-negative-bg)] text-[var(--pill-negative-ink)]">
+                {error}
+              </p>
+            )}
+            {/* Without any loaded data, the pages would wrongly say "nothing uploaded yet". */}
+            {(!error || overview.totals.tableCount > 0) && children}
+          </>
+        )}
       </main>
     </div>
   );

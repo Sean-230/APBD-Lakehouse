@@ -120,7 +120,7 @@ class Tables(Base):
         with self.assertRaises(ValueError):
             L.ingest_uploaded_file("old.xls", b"x")
 
-    def test_missing_payments_are_null_and_each_opd_keeps_its_stage(self):
+    def test_missing_payments_are_null_and_all_stages_add_up(self):
         row = dict(
             kode_detail_kegiatan="", kode_sub_kegiatan="1", nama_sub_kegiatan="s", nama_subtitle="",
             nama_komponen="obat", nama_detil="", satuan="", volume=1.0, koefisien="", harga_satuan_rp=1,
@@ -136,7 +136,9 @@ class Tables(Base):
         L._write_iceberg_table(L.get_catalog(), "silver.ebudgeting_rincian", pa.Table.from_pylist(data))
         L.rebuild_gold()
         opd = {r["nama_opd"]: r for r in rows("gold.apbd_opd_summary")}
-        self.assertEqual((opd["A"]["alokasi_rp"], opd["B"]["alokasi_rp"]), (20, 5))
+        self.assertEqual((opd["A"]["alokasi_rp"], opd["B"]["alokasi_rp"]), (30, 5))
+        self.assertEqual(sum(r["hasil_rp"] for r in rows("gold.ebudgeting_curated")), 35)
+        self.assertEqual({r["tema"]: r["total_rp"] for r in rows("gold.apbd_tematik_prioritas")}["Kesehatan"], 35)
         self.assertIsNone(opd["A"]["sp2d_rp"])
         self.assertIsNone(L.get_overview_data()["totals"]["serapanPct"])
 
@@ -188,7 +190,7 @@ class QaRegressions(Base):
         self.assertEqual(chatbot.fmt_rupiah(491558472638), "Rp 491,56 Miliar")
         self.assertEqual(chatbot.fmt_rupiah(9586156578193), "Rp 9,59 Triliun")
         out = chatbot._label_money({"columns": ["id_x", "alokasi_rp"], "rows": [["12345678", "930250224427"]]})
-        self.assertEqual(out["rows"][0], ["12345678", "930250224427 (Rp 930,25 Miliar)"])
+        self.assertEqual(out["rows"][0], ["12345678", "930250224427 (Rp 930.250.224.427 = Rp 930,25 Miliar)"])
 
     def test_rare_query_words_outrank_common_ones(self):
         texts = ["anggaran BOS sekolah"] * 500 + ["Gambar OCR Anggaran Posyandu 2026"]

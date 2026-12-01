@@ -15,6 +15,7 @@ import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlparse
@@ -264,6 +265,13 @@ def _write_iceberg_table(
 
     mode "replace" swaps only the rows whose `key` value appears in the new data.
     """
+    # Table names end up inside SQL, so nothing but plain identifiers may ever be written.
+    namespace, _, table_name = identifier.partition(".")
+    _validate_table_ident(namespace, table_name)
+    # Iceberg rejects all-NULL columns; fail before an existing table gets dropped.
+    empty_cols = [f.name for f in arrow_table.schema if pa.types.is_null(f.type)]
+    if empty_cols:
+        raise ValueError(f"Kolom tanpa tipe data (semua NULL): {', '.join(empty_cols)}. Gunakan CAST di query.")
     with _WAREHOUSE_LOCK:
         tbl = catalog.load_table(identifier) if catalog.table_exists(identifier) else None
         if tbl is not None:
@@ -346,11 +354,14 @@ def _rebuild_gold_layers(catalog: SqlCatalog) -> list[dict[str, Any]]:
     try:
         if mon_arrow is not None:
             con.register("silver_mon", mon_arrow)
+            # Silver tables promoted before this column existed stay readable (NULL until re-promoted).
+            progress = "progress_realisasi_rp" if "progress_realisasi_rp" in mon_arrow.schema.names else "NULL::BIGINT"
+            sub_key = "(kode_sub_kegiatan, sub_kegiatan_internal_id)" if "sub_kegiatan_internal_id" in mon_arrow.schema.names else "kode_sub_kegiatan"
             opd_summary = con.sql(
-                """
+                f"""
                 SELECT
                     nama_opd,
-                    COUNT(DISTINCT kode_sub_kegiatan) AS jumlah_sub_kegiatan,
+                    COUNT(DISTINCT {sub_key}) AS jumlah_sub_kegiatan,
                     COUNT(*) AS jumlah_pekerjaan,
                     COALESCE(SUM(alokasi_rp), 0)::BIGINT AS alokasi_rp,
                     COALESCE(SUM(penggunaan_dana_rp), 0)::BIGINT AS penggunaan_dana_rp,
@@ -361,6 +372,8 @@ def _rebuild_gold_layers(catalog: SqlCatalog) -> list[dict[str, Any]]:
                         THEN ROUND(COALESCE(SUM(sp2d_rp), 0) * 100.0 / SUM(alokasi_rp), 2)
                         ELSE 0.0
                     END AS serapan_sp2d_pct,
+                    SUM({progress})::BIGINT AS progress_realisasi_rp,
+                    ROUND(SUM({progress}) * 100.0 / NULLIF(SUM(alokasi_rp), 0), 2)::DOUBLE AS serapan_progress_pct,
                     SUM(CASE WHEN dq_flag <> '' THEN 1 ELSE 0 END)::BIGINT AS jumlah_anomali
                 FROM silver_mon
                 WHERE nama_opd IS NOT NULL AND nama_opd <> ''
@@ -403,7 +416,7 @@ def _rebuild_gold_layers(catalog: SqlCatalog) -> list[dict[str, Any]]:
             # Expose curated sub-kegiatan summary from Monitoring when eBudgeting is not loaded
             if eb_arrow is None:
                 mon_sub = con.sql(
-                    """
+                    f"""
                     SELECT
                         nama_opd,
                         kode_sub_kegiatan,
@@ -411,7 +424,8 @@ def _rebuild_gold_layers(catalog: SqlCatalog) -> list[dict[str, Any]]:
                         COUNT(*)::BIGINT AS jumlah_pekerjaan,
                         COALESCE(SUM(alokasi_rp), 0)::BIGINT AS total_anggaran_rp,
                         COALESCE(SUM(penggunaan_dana_rp), 0)::BIGINT AS total_penggunaan_dana_rp,
-                        COALESCE(SUM(sp2d_rp), 0)::BIGINT AS total_sp2d_rp
+                        COALESCE(SUM(sp2d_rp), 0)::BIGINT AS total_sp2d_rp,
+                        SUM({progress})::BIGINT AS total_progress_realisasi_rp
                     FROM silver_mon
                     WHERE nama_opd IS NOT NULL AND nama_opd <> ''
                     GROUP BY nama_opd, kode_sub_kegiatan, nama_sub_kegiatan
@@ -421,16 +435,9 @@ def _rebuild_gold_layers(catalog: SqlCatalog) -> list[dict[str, Any]]:
                 results.append(_write_iceberg_table(catalog, "gold.apbd_subkegiatan_summary", mon_sub, mode="overwrite"))
 
         if eb_arrow is not None:
-            con.register("silver_eb_t", eb_arrow)
-            # Use the PAK stage for every OPD that has one; an OPD without PAK keeps all its rows.
-            con.execute(
-                """
-                CREATE VIEW eb_scoped AS SELECT * FROM silver_eb_t
-                WHERE LOWER(tahap) = 'pak' OR nama_opd NOT IN (
-                    SELECT nama_opd FROM silver_eb_t WHERE LOWER(tahap) = 'pak'
-                )
-                """
-            )
+            # "tahap" is the stage at which a line was last set, not a copy of the whole budget:
+            # every stage adds up to the current budget, so none may be filtered out.
+            con.register("eb_all", eb_arrow)
 
         if mon_arrow is None and eb_arrow is not None:
             # No monitoring data: spending is unknown (NULL), which is different from zero.
@@ -445,8 +452,10 @@ def _rebuild_gold_layers(catalog: SqlCatalog) -> list[dict[str, Any]]:
                     NULL::BIGINT AS total_realisasi_rp,
                     NULL::BIGINT AS sp2d_rp,
                     NULL::DOUBLE AS serapan_sp2d_pct,
+                    NULL::BIGINT AS progress_realisasi_rp,
+                    NULL::DOUBLE AS serapan_progress_pct,
                     0::BIGINT AS jumlah_anomali
-                FROM eb_scoped
+                FROM eb_all
                 WHERE nama_opd IS NOT NULL AND nama_opd <> ''
                 GROUP BY nama_opd
                 ORDER BY alokasi_rp DESC
@@ -455,7 +464,7 @@ def _rebuild_gold_layers(catalog: SqlCatalog) -> list[dict[str, Any]]:
             results.append(_write_iceberg_table(catalog, "gold.apbd_opd_summary", opd_summary, mode="overwrite"))
 
         if eb_arrow is not None:
-            # 1. Full curated Gold detail table (preserves all PAK/active rows & detail columns for BI, SQL, & Chatbot)
+            # 1. Full curated Gold detail table (preserves all rows of every stage & detail columns for BI, SQL, & Chatbot)
             eb_curated = con.sql(
                 """
                 SELECT
@@ -483,16 +492,17 @@ def _rebuild_gold_layers(catalog: SqlCatalog) -> list[dict[str, Any]]:
                     is_stunting,
                     is_miskin,
                     is_inflasi
-                FROM eb_scoped
+                FROM eb_all
                 ORDER BY hasil_rp DESC
                 """
             ).to_arrow_table()
             results.append(_write_iceberg_table(catalog, "gold.ebudgeting_curated", eb_curated, mode="overwrite"))
 
-            # 2. Sub-kegiatan summary mart: preserve ALL OPDs from Monitoring and enrich with eBudgeting PAK details
+            # 2. Sub-kegiatan summary mart: preserve ALL OPDs from Monitoring and enrich with eBudgeting details
             if mon_arrow is not None:
+                mon_progress = "progress_realisasi_rp" if "progress_realisasi_rp" in mon_arrow.schema.names else "NULL::BIGINT"
                 unified_sub = con.sql(
-                    """
+                    f"""
                     WITH mon_sub AS (
                         SELECT
                             LOWER(TRIM(nama_opd)) AS opd_key,
@@ -503,7 +513,8 @@ def _rebuild_gold_layers(catalog: SqlCatalog) -> list[dict[str, Any]]:
                             COUNT(*)::BIGINT AS jumlah_pekerjaan,
                             COALESCE(SUM(alokasi_rp), 0)::BIGINT AS total_anggaran_rp,
                             COALESCE(SUM(penggunaan_dana_rp), 0)::BIGINT AS total_penggunaan_dana_rp,
-                            COALESCE(SUM(sp2d_rp), 0)::BIGINT AS total_sp2d_rp
+                            COALESCE(SUM(sp2d_rp), 0)::BIGINT AS total_sp2d_rp,
+                            SUM({mon_progress})::BIGINT AS total_progress_realisasi_rp
                         FROM silver_mon
                         WHERE nama_opd IS NOT NULL AND nama_opd <> ''
                         GROUP BY LOWER(TRIM(nama_opd)), TRIM(kode_sub_kegiatan)
@@ -519,7 +530,7 @@ def _rebuild_gold_layers(catalog: SqlCatalog) -> list[dict[str, Any]]:
                             COALESCE(SUM(hasil_rp), 0)::BIGINT AS total_ebudgeting_rp,
                             STRING_AGG(DISTINCT NULLIF(sumber_dana, ''), ', ') AS sumber_dana,
                             STRING_AGG(DISTINCT NULLIF(nama_subtitle, ''), '; ') AS daftar_subtitle
-                        FROM eb_scoped
+                        FROM eb_all
                         WHERE nama_opd IS NOT NULL AND nama_opd <> ''
                         GROUP BY LOWER(TRIM(nama_opd)), TRIM(kode_sub_kegiatan)
                     )
@@ -529,16 +540,17 @@ def _rebuild_gold_layers(catalog: SqlCatalog) -> list[dict[str, Any]]:
                         COALESCE(NULLIF(m.nama_sub_kegiatan, ''), e.nama_sub_kegiatan) AS nama_sub_kegiatan,
                         COALESCE(m.jumlah_pekerjaan, 0)::BIGINT AS jumlah_pekerjaan,
                         COALESCE(e.jumlah_komponen, 0)::BIGINT AS jumlah_komponen,
-                        COALESCE(m.total_anggaran_rp, e.total_ebudgeting_rp, 0)::BIGINT AS total_anggaran_rp,
+                        m.total_anggaran_rp,
                         m.total_penggunaan_dana_rp,
                         m.total_sp2d_rp,
+                        m.total_progress_realisasi_rp,
                         e.total_ebudgeting_rp,
                         COALESCE(e.sumber_dana, '') AS sumber_dana,
                         COALESCE(e.daftar_subtitle, '') AS daftar_subtitle
                     FROM mon_sub m
                     FULL OUTER JOIN eb_sub e
                         ON m.opd_key = e.opd_key AND m.kode_key = e.kode_key
-                    ORDER BY total_anggaran_rp DESC
+                    ORDER BY m.total_anggaran_rp DESC NULLS LAST, e.total_ebudgeting_rp DESC
                     """
                 ).to_arrow_table()
                 results.append(_write_iceberg_table(catalog, "gold.apbd_subkegiatan_summary", unified_sub, mode="overwrite"))
@@ -553,7 +565,7 @@ def _rebuild_gold_layers(catalog: SqlCatalog) -> list[dict[str, Any]]:
                         COALESCE(SUM(hasil_rp), 0)::BIGINT AS total_anggaran_rp,
                         STRING_AGG(DISTINCT NULLIF(sumber_dana, ''), ', ') AS sumber_dana,
                         STRING_AGG(DISTINCT NULLIF(nama_subtitle, ''), '; ') AS daftar_subtitle
-                    FROM eb_scoped
+                    FROM eb_all
                     GROUP BY nama_opd, kode_sub_kegiatan, nama_sub_kegiatan
                     ORDER BY total_anggaran_rp DESC
                     """
@@ -563,17 +575,17 @@ def _rebuild_gold_layers(catalog: SqlCatalog) -> list[dict[str, Any]]:
             # 3. Thematic priority mart
             tematik = con.sql(
                 """
-                SELECT 'Pendidikan' AS tema, COUNT(*) AS komponen, COALESCE(SUM(hasil_rp), 0)::BIGINT AS total_rp FROM eb_scoped WHERE is_pendidikan
+                SELECT 'Pendidikan' AS tema, COUNT(*) AS komponen, COALESCE(SUM(hasil_rp), 0)::BIGINT AS total_rp FROM eb_all WHERE is_pendidikan
                 UNION ALL
-                SELECT 'Kesehatan', COUNT(*), COALESCE(SUM(hasil_rp), 0)::BIGINT FROM eb_scoped WHERE is_kesehatan
+                SELECT 'Kesehatan', COUNT(*), COALESCE(SUM(hasil_rp), 0)::BIGINT FROM eb_all WHERE is_kesehatan
                 UNION ALL
-                SELECT 'Infrastruktur', COUNT(*), COALESCE(SUM(hasil_rp), 0)::BIGINT FROM eb_scoped WHERE is_infrastruktur
+                SELECT 'Infrastruktur', COUNT(*), COALESCE(SUM(hasil_rp), 0)::BIGINT FROM eb_all WHERE is_infrastruktur
                 UNION ALL
-                SELECT 'Stunting', COUNT(*), COALESCE(SUM(hasil_rp), 0)::BIGINT FROM eb_scoped WHERE is_stunting
+                SELECT 'Stunting', COUNT(*), COALESCE(SUM(hasil_rp), 0)::BIGINT FROM eb_all WHERE is_stunting
                 UNION ALL
-                SELECT 'Kemiskinan', COUNT(*), COALESCE(SUM(hasil_rp), 0)::BIGINT FROM eb_scoped WHERE is_miskin
+                SELECT 'Kemiskinan', COUNT(*), COALESCE(SUM(hasil_rp), 0)::BIGINT FROM eb_all WHERE is_miskin
                 UNION ALL
-                SELECT 'Inflasi', COUNT(*), COALESCE(SUM(hasil_rp), 0)::BIGINT FROM eb_scoped WHERE is_inflasi
+                SELECT 'Inflasi', COUNT(*), COALESCE(SUM(hasil_rp), 0)::BIGINT FROM eb_all WHERE is_inflasi
                 """
             ).to_arrow_table()
             results.append(_write_iceberg_table(catalog, "gold.apbd_tematik_prioritas", tematik, mode="overwrite"))
@@ -601,11 +613,12 @@ def _ingest_monitoring_excel(
         # Pad to 24 columns safely
         r = list(row) + [None] * max(0, 24 - len(row))
         pd_name = str(r[0]).strip() if r[0] is not None else ""
-        if not pd_name:
+        if not pd_name or pd_name.lower() == "jumlah":  # the sheet's footer total, not a department
             continue
 
         id_sub_raw = str(r[1]).strip() if r[1] is not None else ""
-        nama_sub_raw = str(r[2]).strip() if r[2] is not None else ""
+        # Officials' names are personal data (PRD): drop them before anything is stored.
+        nama_sub_raw = _split_sub_kegiatan_ppkm(r[2])[0]
         alokasi = _to_int(r[10]) or 0
         penggunaan = _to_int(r[11]) or 0
         renc_fisik = _to_float(r[12]) or 0.0
@@ -1106,6 +1119,8 @@ def get_overview_data() -> dict[str, Any]:
     total_sp2d = total("sp2d_rp") if has_sp2d else None
     total_realisasi = total("total_realisasi_rp") if has_sp2d else None
     total_anomali = total("jumlah_anomali")
+    has_progress = any(r.get("progress_realisasi_rp") is not None for r in opd_rows)
+    total_progress = total("progress_realisasi_rp") if has_progress else None
     serapan_pct = None
     if has_sp2d:
         serapan_pct = round((total_sp2d / total_alokasi) * 100, 1) if total_alokasi > 0 else 0.0
@@ -1118,6 +1133,8 @@ def get_overview_data() -> dict[str, Any]:
             "realisasiRp": total_realisasi,
             "sp2dRp": total_sp2d,
             "serapanPct": serapan_pct,
+            "progressRp": total_progress,
+            "progressPct": round(total_progress / total_alokasi * 100, 2) if has_progress and total_alokasi > 0 else None,
             "opdCount": len(opd_rows),
             "anomaliCount": total_anomali,
             "tableCount": len(tables),
@@ -1136,7 +1153,8 @@ def _sql_sandbox(catalog: SqlCatalog, allowed_namespaces: tuple[str, ...] = NAME
 
     Namespaces left out are never loaded, so no query can reach them.
     """
-    con = duckdb.connect()
+    # External access is off from the start, before any table name is interpolated.
+    con = duckdb.connect(config={"enable_external_access": False})
     timer = threading.Timer(SQL_TIMEOUT_S, con.interrupt)
     try:
         for ns in allowed_namespaces:
@@ -1150,7 +1168,6 @@ def _sql_sandbox(catalog: SqlCatalog, allowed_namespaces: tuple[str, ...] = NAME
                     con.execute(f'CREATE TABLE {ns}."{tbl_name}" AS SELECT * FROM _load')
                     con.unregister("_load")
         con.execute("SET memory_limit = '1GB'")
-        con.execute("SET enable_external_access = false")
         timer.start()
         yield con
     except duckdb.InterruptException as exc:
@@ -1211,6 +1228,8 @@ def _cast_value_for_field(val: Any, field_type: pa.DataType) -> Any:
         return _to_int(val)
     if pa.types.is_floating(field_type):
         return _to_float(val)
+    if pa.types.is_decimal(field_type):
+        return None if val in (None, "") else Decimal(str(val))
     return "" if val is None else str(val)
 
 
@@ -1398,6 +1417,8 @@ def promote_bronze_to_silver(
 def _promote_bronze_to_silver_locked(
     source_table: str, target_table: str | None = None
 ) -> dict[str, Any]:
+    if target_table and not target_table.startswith("silver."):
+        raise ValueError("Tabel tujuan harus berada di layer silver.")
     if not source_table.startswith("bronze."):
         raise ValueError("Source table harus berada di namespace bronze (contoh: bronze.nama_raw).")
     catalog = get_catalog()
@@ -1412,10 +1433,10 @@ def _promote_bronze_to_silver_locked(
         silver_rows = []
         for r in raw_rows:
             pd_name = str(r.get("perangkat_daerah") or "").strip()
-            if not pd_name:
+            if not pd_name or pd_name.lower() == "jumlah":
                 continue
             kode_std, internal_id = _parse_sub_kegiatan_id(r.get("id_sub_kegiatan_raw"))
-            nama_sub_clean, nama_ppkm = _split_sub_kegiatan_ppkm(r.get("nama_sub_kegiatan_raw"))
+            nama_sub_clean = _split_sub_kegiatan_ppkm(r.get("nama_sub_kegiatan_raw"))[0]
             alokasi = _to_int(r.get("alokasi_rp")) or 0
             penggunaan_dana = _to_int(r.get("penggunaan_dana_rp")) or 0
             sp2d = _to_int(r.get("sp2d_rp")) or 0
@@ -1440,7 +1461,6 @@ def _promote_bronze_to_silver_locked(
                     "kode_sub_kegiatan": kode_std,
                     "sub_kegiatan_internal_id": internal_id or 0,
                     "nama_sub_kegiatan": nama_sub_clean,
-                    "nama_ppkm": nama_ppkm,
                     "id_pekerjaan": str(r.get("id_pakerjaan") or ""),
                     "nama_pekerjaan": str(r.get("nama_pakerjaan") or "").strip(),
                     "metode_pekerjaan": str(r.get("metode_pekerjaan") or "").strip(),
@@ -1448,6 +1468,7 @@ def _promote_bronze_to_silver_locked(
                     "penggunaan_dana_rp": penggunaan_dana,
                     "rencana_fisik_pct": renc_fisik,
                     "realisasi_fisik_pct": real_fisik,
+                    "progress_realisasi_rp": _to_int(r.get("progress_realisasi_rp")) or 0,
                     "total_realisasi_rp": _to_int(r.get("total_realisasi_rp")) or 0,
                     "sp2d_rp": sp2d,
                     "rekanan": str(r.get("rekanan") or "").strip(),
@@ -1566,6 +1587,8 @@ def promote_silver_to_gold(
 def _promote_silver_to_gold_locked(
     source_table: str, target_table: str | None = None
 ) -> dict[str, Any]:
+    if target_table and not target_table.startswith("gold."):
+        raise ValueError("Tabel tujuan harus berada di layer gold.")
     if not source_table.startswith("silver."):
         raise ValueError("Source table harus berada di namespace silver (contoh: silver.nama_clean).")
     catalog = get_catalog()

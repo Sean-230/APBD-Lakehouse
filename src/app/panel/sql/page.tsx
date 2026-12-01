@@ -43,6 +43,8 @@ export default function SqlExplorerPage() {
 
   const handleSaveGold = async () => {
     if (!goldName.trim()) return;
+    const id = `gold.${goldName.trim().toLowerCase().replace(/^gold\./, "").replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "")}`;
+    if (catalog.tables.some((t) => t.name === id) && !window.confirm(`Tabel ${id} sudah ada. Timpa isinya?`)) return;
     setSavingGold(true);
     setError(null);
     setSaveNotice(null);
@@ -81,7 +83,7 @@ export default function SqlExplorerPage() {
       return `"${safe.replace(/"/g, '""')}"`;
     };
     const csv = [result.columns, ...result.rows].map((r) => r.map(cell).join(",")).join("\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -148,7 +150,7 @@ export default function SqlExplorerPage() {
           className="w-full min-h-[132px] p-3.5 rounded-md border border-[var(--border)] bg-[var(--ground)] font-mono-code text-[13px] leading-5 text-[var(--text)] resize-y focus:outline-none focus:border-[var(--accent)]"
         />
         <div className="mt-3 pt-3 border-t border-[var(--rule)] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="font-mono-code text-[12px] text-[var(--faint)]">gold.</span>
             <input
               type="text"
@@ -204,8 +206,8 @@ export default function SqlExplorerPage() {
             <table className="w-full border-collapse text-[13px]">
               <thead>
                 <tr className="border-b border-[var(--border)] text-[12px] text-[var(--faint)]">
-                  {result.columns.map((col) => (
-                    <th key={col} className="font-mono-code text-left font-medium pb-2.5 pr-3">
+                  {result.columns.map((col, ci) => (
+                    <th key={ci} className="font-mono-code text-left font-medium pb-2.5 pr-3">
                       {col}
                     </th>
                   ))}

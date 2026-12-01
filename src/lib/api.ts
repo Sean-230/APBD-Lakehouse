@@ -29,6 +29,8 @@ export interface OverviewResponse {
     realisasiRp: number | null;
     sp2dRp: number | null;
     serapanPct: number | null;
+    progressRp?: number | null;
+    progressPct?: number | null;
     opdCount: number;
     anomaliCount: number;
     tableCount: number;
@@ -181,8 +183,8 @@ export async function uploadIngestFile(file: File) {
       return data;
     } catch (blobErr) {
       const msg = blobErr instanceof Error ? blobErr.message : String(blobErr);
-      // Fallback to direct multipart upload only when /blob-upload is unconfigured locally (501).
-      if (!msg.includes("belum dikonfigurasi") && !msg.includes("501")) {
+      // @vercel/blob hides the route's own error behind this message (no Blob store locally): try a direct upload.
+      if (!msg.includes("client token")) {
         throw blobErr;
       }
     }
@@ -370,12 +372,16 @@ export interface ChatResponse {
 
 export async function sendChatMessage(
   message: string,
-  history: { role: "user" | "assistant"; content: string }[]
+  history: { role: "user" | "assistant"; content: string }[],
+  signal?: AbortSignal
 ): Promise<ChatResponse> {
   const res = await fetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ message, history }),
+    signal,
+  }).catch(() => {
+    throw new Error("Tidak bisa terhubung. Periksa internet Anda lalu coba lagi.");
   });
   // Public page: replace the panel's technical "backend is down" message.
   const data = await parseApiJson(res).catch(() => {

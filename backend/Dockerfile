@@ -16,7 +16,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY main.py lakehouse.py vector_store.py chatbot.py ./
+COPY main.py lakehouse.py vector_store.py chatbot.py blob_sync.py ./
 
 EXPOSE 8000
 

@@ -162,7 +162,7 @@ Jika butuh upload > 4,5 MB atau penyimpanan permanen lintas restart di `/panel`,
 
 1. Buka **`/panel/ingest`**, unggah berkas (`Monitoring Semua PD.xlsx`, `Tabel eBudgeting.xlsx`, CSV, PDF, gambar) atau masukkan URL web → data masuk ke **1. BRONZE**.
 2. Buka **`/panel/catalog`**, pada papan visual klik **“Ke Silver →”** untuk membersihkan, menormalisasi kode, dan menandai anomali data → masuk ke **2. SILVER**.
-3. Klik **“Ke Gold →”** pada kartu Silver untuk menyusun data mart ringkasan & detail terkurasi (khusus tahap `PAK` agar bebas *double-counting*) → masuk ke **3. GOLD**.
+3. Klik **“Ke Gold →”** pada kartu Silver untuk menyusun data mart ringkasan & detail terkurasi (eBudgeting menjumlahkan semua `tahap`, karena kolom itu menandai tahap terakhir tiap baris diubah) → masuk ke **3. GOLD**.
 4. Klik **“Ke Vector →”** (atau **“Index Semua Gold ke Vector”**) agar data Gold terindeks ke **4. VECTOR AI**. Satu baris menjadi satu *chunk* (teks PDF/OCR yang panjang menjadi beberapa chunk). Setelah tabel Gold berubah, index ulang karena vector lamanya dihapus otomatis.
 5. Buka **`/`** dan tanyakan apa saja soal APBD Surabaya ke **SuraLake AI**.
 

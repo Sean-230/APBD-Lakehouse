@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { RotateCcw, Send, Sparkles } from "lucide-react";
+import { Check, Copy, RotateCcw, Send, Sparkles } from "lucide-react";
 import { sendChatMessage } from "@/lib/api";
 
 interface ChatMessage {
@@ -9,30 +9,24 @@ interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   error?: boolean;
+  retry?: string;
 }
 
+// PRD F1: clicking a card sends its title as the question.
 const STARTER_PROMPTS = [
+  { title: "Anggaran", hint: "Alokasi dan realisasi per Perangkat Daerah dan sub kegiatan." },
+  { title: "Pendapatan", hint: "Ketersediaan data pendapatan daerah." },
   {
-    title: "Ringkasan APBD Surabaya",
-    prompt:
-      "Berapa total alokasi anggaran, realisasi SP2D, dan persentase serapan APBD Surabaya saat ini?",
+    title: "Anggaran dan realisasinya per kecamatan",
+    hint: "Total alokasi, realisasi, dan persentase tiap kecamatan.",
   },
   {
-    title: "5 Dinas Anggaran Terbesar",
-    prompt:
-      "Sebutkan 5 dinas dengan anggaran terbesar beserta jumlah SP2D dan persentase serapannya.",
-  },
-  {
-    title: "Dinas Serapan Rendah",
-    prompt:
-      "Dinas mana saja yang serapannya masih di bawah 50%? Urutkan dari yang paling rendah.",
-  },
-  {
-    title: "Prioritas Stunting & Pendidikan",
-    prompt:
-      "Bagaimana sebaran anggaran tematik prioritas (Pendidikan, Kemiskinan, Stunting, Infrastruktur) di eBudgeting?",
+    title: "Analisa kebutuhan untuk periode berikutnya",
+    hint: "Analisis indikatif dari penyerapan anggaran, bukan keputusan resmi.",
   },
 ];
+
+const CHAT_TIMEOUT_MS = 150_000;
 
 function formatUrlLabel(url: string): string {
   try {
@@ -110,7 +104,7 @@ function MessageBody({ text }: { text: string }) {
     const line = lines[i].trimEnd();
 
     // Markdown table block
-    if (line.trim().startsWith("|") && i + 1 < lines.length && lines[i + 1].includes("---")) {
+    if (line.trim().startsWith("|") && /^\s*\|?\s*:?-+:?\s*\|/.test(lines[i + 1] ?? "")) {
       const headerCells = line
         .trim()
         .replace(/^\||\|$/g, "")
@@ -147,7 +141,7 @@ function MessageBody({ text }: { text: string }) {
               {bodyRows.map((row, ri) => (
                 <tr key={ri} className="border-b border-[var(--rule)] last:border-b-0">
                   {row.map((cell, ci) => (
-                    <td key={ci} className="px-3 py-2 tabular-nums">
+                    <td key={ci} className={`px-3 py-2 tabular-nums ${/^\**Rp/.test(cell) ? "whitespace-nowrap" : ""}`}>
                       {renderInline(cell, `td-${i}-${ri}-${ci}`)}
                     </td>
                   ))}
@@ -251,10 +245,10 @@ function MessageBody({ text }: { text: string }) {
     }
 
     // Heading
-    if (/^#{1,3}\s+/.test(line.trim())) {
+    if (/^#{1,6}\s+/.test(line.trim())) {
       blocks.push(
         <div key={`h-${i}`} className="font-semibold text-[15px] text-[var(--text)] mt-2.5 mb-1">
-          {renderInline(line.trim().replace(/^#{1,3}\s+/, ""), `hd-${i}`)}
+          {renderInline(line.trim().replace(/^#{1,6}\s+/, ""), `hd-${i}`)}
         </div>
       );
       i += 1;
@@ -281,11 +275,35 @@ export default function ChatbotHomePage() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [copiedId, setCopiedId] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
+  const lastRef = useRef<HTMLDivElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    // A new answer is read from its first line; otherwise follow the bottom.
+    if (!sending && messages.at(-1)?.role === "assistant") {
+      lastRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    } else if (messages.length > 0) {
+      bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
   }, [messages, sending]);
+
+  const handleReset = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setSending(false);
+    setMessages([]);
+  };
+
+  const handleCopy = async (m: ChatMessage) => {
+    try {
+      await navigator.clipboard.writeText(m.content);
+      setCopiedId(m.id);
+    } catch {
+      setCopiedId("");
+    }
+  };
 
   const handleSend = async (customText?: string) => {
     const text = (customText ?? input).trim();
@@ -304,8 +322,13 @@ export default function ChatbotHomePage() {
     if (!customText) setInput("");
     setSending(true);
 
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const timer = setTimeout(() => controller.abort(), CHAT_TIMEOUT_MS);
+
     try {
-      const res = await sendChatMessage(text, nextHistory);
+      const res = await sendChatMessage(text, nextHistory, controller.signal);
+      if (abortRef.current !== controller) return;
       setMessages((prev) => [
         ...prev,
         {
@@ -315,20 +338,24 @@ export default function ChatbotHomePage() {
         },
       ]);
     } catch (err) {
+      if (abortRef.current !== controller) return; // chat was reset while waiting
       setMessages((prev) => [
         ...prev,
         {
           id: `e-${Date.now()}`,
           role: "assistant",
-          content:
-            err instanceof Error
+          content: controller.signal.aborted
+            ? "Jawaban terlalu lama. Silakan coba lagi."
+            : err instanceof Error
               ? err.message
               : "Gagal menghubungi server chatbot. Silakan coba lagi.",
           error: true,
+          retry: text,
         },
       ]);
     } finally {
-      setSending(false);
+      clearTimeout(timer);
+      if (abortRef.current === controller) setSending(false);
     }
   };
 
@@ -373,7 +400,8 @@ export default function ChatbotHomePage() {
           {messages.length > 0 && (
             <button
               type="button"
-              onClick={() => setMessages([])}
+              onClick={handleReset}
+              aria-label="Chat baru"
               className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-[var(--control)] bg-white text-[13px] font-medium text-[var(--text)] hover:bg-[var(--raised)] cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -393,8 +421,11 @@ export default function ChatbotHomePage() {
                 <span>Asisten Anggaran Pemerintah Kota Surabaya</span>
               </div>
               <h1 className="text-[24px] leading-8 font-semibold tracking-[-0.015em] text-[var(--text)]">
-                Tanya Data APBD Surabaya dengan Bahasa Sehari-hari
+                Apa yang ingin Anda ketahui tentang:
               </h1>
+              <p className="text-[13px] text-[var(--muted)]">
+                Pilih topik, atau tulis pertanyaan Anda sendiri dengan bahasa sehari-hari.
+              </p>
             </div>
 
             {/* Starter prompt cards */}
@@ -403,29 +434,30 @@ export default function ChatbotHomePage() {
                 <button
                   key={item.title}
                   type="button"
-                  onClick={() => handleSend(item.prompt)}
+                  onClick={() => handleSend(item.title)}
                   disabled={sending}
                   className="text-left bg-white border border-[var(--border)] rounded-lg p-4 hover:border-[var(--accent)] hover:bg-[#fafcfb] transition-colors cursor-pointer flex flex-col gap-1"
                 >
-                  <span className="text-[13px] font-semibold text-[var(--text)]">
+                  <span className="text-[14px] font-semibold text-[var(--text)]">
                     {item.title}
                   </span>
                   <span className="text-[13px] text-[var(--muted)] leading-snug">
-                    {item.prompt}
+                    {item.hint}
                   </span>
                 </button>
               ))}
             </div>
           </div>
         ) : (
-          <div className="flex-1 flex flex-col gap-4 pb-6">
-            {messages.map((m) => (
+          <div role="log" aria-live="polite" className="flex-1 flex flex-col gap-4 pb-6">
+            {messages.map((m, idx) => (
               <div
                 key={m.id}
-                className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}
+                ref={idx === messages.length - 1 ? lastRef : undefined}
+                className={`flex scroll-mt-16 ${m.role === "user" ? "justify-end" : "justify-start"}`}
               >
                 {m.role === "user" ? (
-                  <div className="max-w-[82%] bg-[var(--primary)] text-[var(--primary-ink)] rounded-2xl rounded-br-sm px-4 py-2.5 text-[14px] leading-relaxed">
+                  <div className="max-w-[82%] whitespace-pre-wrap break-words bg-[var(--primary)] text-[var(--primary-ink)] rounded-2xl rounded-br-sm px-4 py-2.5 text-[14px] leading-relaxed">
                     {m.content}
                   </div>
                 ) : (
@@ -437,6 +469,26 @@ export default function ChatbotHomePage() {
                     }`}
                   >
                     <MessageBody text={m.content} />
+                    {m.retry ? (
+                      <button
+                        type="button"
+                        onClick={() => handleSend(m.retry)}
+                        disabled={sending}
+                        className="mt-2 inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--accent)] disabled:opacity-40 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Coba lagi
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(m)}
+                        className="mt-2 inline-flex items-center gap-1.5 text-[12px] text-[var(--muted)] hover:text-[var(--text)] cursor-pointer"
+                      >
+                        {copiedId === m.id ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        {copiedId === m.id ? "Tersalin" : "Salin jawaban"}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -470,9 +522,9 @@ export default function ChatbotHomePage() {
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={onKeyDown}
-            disabled={sending}
-            placeholder="Tanyakan soal APBD Surabaya, serapan dinas, atau anomali data..."
-            className="flex-1 resize-none border-0 bg-transparent px-2 py-1.5 text-[14px] text-[var(--text)] placeholder:text-[var(--faint)] focus:outline-none max-h-32"
+            aria-label="Pertanyaan"
+            placeholder="Tulis pertanyaan tentang anggaran Surabaya..."
+            className="flex-1 resize-none [field-sizing:content] border-0 bg-transparent px-2 py-1.5 text-[16px] sm:text-[14px] text-[var(--text)] placeholder:text-[var(--faint)] focus:outline-none max-h-32"
           />
           <button
             type="submit"
@@ -485,7 +537,10 @@ export default function ChatbotHomePage() {
           </button>
         </form>
         <div className="w-full max-w-[900px] mx-auto mt-1.5 text-[11px] text-[var(--faint)] px-1">
-          <span>Enter untuk kirim · Shift+Enter baris baru</span>
+          <span>
+            Pertanyaan dikirim ke layanan AI (Google Gemini) untuk dijawab. Jangan tulis data pribadi, dan periksa
+            kembali angka penting.
+          </span>
         </div>
       </footer>
     </div>
