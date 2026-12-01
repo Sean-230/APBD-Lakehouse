@@ -396,6 +396,7 @@ export interface VectorStatsResponse {
   sizeKb: number;
   model: string;
   sources: VectorSourceStat[];
+  sqlOnlyTables?: string[];
 }
 
 export interface VectorSearchHit {

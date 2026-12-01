@@ -374,10 +374,21 @@ def _embed_chunks(chunks: list[dict[str, str]]) -> list[dict[str, Any]]:
     return records
 
 
+EXCLUDED_AUTO_VECTOR_TABLES = {
+    "gold.dq_anomaly_audit",
+    "gold.ebudgeting_curated",
+    "gold.apbd_subkegiatan_summary",
+}
+
+
 def index_table_to_vectors(full_name: str) -> dict[str, Any]:
     """Build or refresh local vector embeddings for a single Gold Iceberg table."""
     if not full_name.startswith("gold."):
         raise ValueError("Hanya tabel pada layer Gold (gold.*) yang boleh di-vectorize. Promosikan ke Gold terlebih dahulu.")
+    if full_name in EXCLUDED_AUTO_VECTOR_TABLES:
+        raise ValueError(
+            f"Tabel {full_name} adalah tabel rincian besar yang dibaca langsung oleh Chatbot via SQL (tidak perlu di-vectorize)."
+        )
     with blob_sync.synced_mutation():
         t0 = time.perf_counter()
         catalog = get_catalog()
@@ -406,13 +417,6 @@ def index_table_to_vectors(full_name: str) -> dict[str, Any]:
         }
 
 
-EXCLUDED_AUTO_VECTOR_TABLES = {
-    "gold.dq_anomaly_audit",
-    "gold.ebudgeting_curated",
-    "gold.apbd_subkegiatan_summary",
-}
-
-
 def rebuild_all_vectors() -> dict[str, Any]:
     """Index ONLY curated Gold Iceberg tables into the local vector store."""
     with blob_sync.synced_mutation():
@@ -421,10 +425,12 @@ def rebuild_all_vectors() -> dict[str, Any]:
 
         all_chunks: list[dict[str, str]] = []
         indexed_tables: list[str] = []
+        skipped_sql_tables: list[str] = []
 
         for _, tbl_name in catalog.list_tables("gold"):
             full_name = f"gold.{tbl_name}"
             if full_name in EXCLUDED_AUTO_VECTOR_TABLES:
+                skipped_sql_tables.append(full_name)
                 continue
             arrow = _read_table_arrow(catalog, full_name)
             if arrow is None or arrow.num_rows == 0:
@@ -440,6 +446,7 @@ def rebuild_all_vectors() -> dict[str, Any]:
         return {
             "status": "rebuilt",
             "tablesIndexed": indexed_tables,
+            "skippedSqlTables": sorted(skipped_sql_tables),
             "totalChunks": len(records),
             "elapsedMs": elapsed_ms,
             "model": _active_embed_model(),
@@ -514,7 +521,13 @@ def get_vector_stats() -> dict[str, Any]:
         catalog = get_catalog()
         active_gold = {f"gold.{t}" for _, t in catalog.list_tables("gold")}
         if not VECTOR_STORE_PATH.exists():
-            return {"totalChunks": 0, "sizeKb": 0.0, "model": _active_embed_model(), "sources": []}
+            return {
+                "totalChunks": 0,
+                "sizeKb": 0.0,
+                "model": _active_embed_model(),
+                "sources": [],
+                "sqlOnlyTables": sorted(EXCLUDED_AUTO_VECTOR_TABLES),
+            }
         meta = pq.read_table(VECTOR_STORE_PATH, columns=["source", "layer"]).to_pylist()
         needs_prune = any(str(r.get("source") or "") not in active_gold for r in meta)
 
@@ -540,6 +553,7 @@ def get_vector_stats() -> dict[str, Any]:
         "sizeKb": size_kb,
         "model": _active_embed_model(),
         "sources": sorted(by_source.values(), key=lambda x: -x["chunks"]),
+        "sqlOnlyTables": sorted(EXCLUDED_AUTO_VECTOR_TABLES),
     }
 
 

@@ -31,6 +31,12 @@ interface MedallionFlowCanvasProps {
   onVectorUpdated: (message: string, type?: "ok" | "err") => void;
 }
 
+const DEFAULT_SQL_ONLY_GOLD_TABLES = [
+  "gold.dq_anomaly_audit",
+  "gold.ebudgeting_curated",
+  "gold.apbd_subkegiatan_summary",
+];
+
 interface FlowStepState {
   active: boolean;
   label: string;
@@ -127,6 +133,14 @@ export function MedallionFlowCanvas({
     () => new Set((vectorStats?.sources || []).map((s) => s.source)),
     [vectorStats]
   );
+  const sqlOnlyTables = useMemo(
+    () => new Set(vectorStats?.sqlOnlyTables ?? DEFAULT_SQL_ONLY_GOLD_TABLES),
+    [vectorStats]
+  );
+  const vectorizableGoldTables = useMemo(
+    () => goldTables.filter((t) => !sqlOnlyTables.has(t.name)),
+    [goldTables, sqlOnlyTables]
+  );
 
   const runVisualPromoteBronze = async (tbl: string) => {
     setFlowStep({
@@ -207,10 +221,15 @@ export function MedallionFlowCanvas({
           { title: "3. Simpan ke Vector Store", state: "done" },
         ],
       });
+      const skipped: string[] = res.skippedSqlTables || [];
+      const skippedNote =
+        skipped.length > 0
+          ? ` ${skipped.length} tabel rincian besar (${skipped.map((n) => n.replace(/^gold\./, "")).join(", ")}) dibaca langsung via SQL.`
+          : "";
       onVectorUpdated(
         tableName
           ? `Vector terindeks: ${tableName} (+${res.chunksAdded} chunks, total ${res.totalChunks} chunks dalam ${res.elapsedMs} ms).`
-          : `Seluruh Vector Index diperbarui: ${res.totalChunks} chunks dari ${(res.tablesIndexed || []).length} tabel (${res.elapsedMs} ms).`
+          : `Seluruh Vector Index diperbarui: ${res.totalChunks} chunks dari ${(res.tablesIndexed || []).length} tabel (${res.elapsedMs} ms).${skippedNote}`
       );
     } catch (err) {
       setFlowStep(null);
@@ -267,11 +286,13 @@ export function MedallionFlowCanvas({
   const renderNodeCard = (
     t: CatalogTable,
     actionLabel?: string,
-    onAction?: () => void
+    onAction?: () => void,
+    footerNote?: string
   ) => {
     const isSelected = selectedName === t.name;
     const isRelated = related.has(t.name);
     const isVectorized = indexedSources.has(t.name);
+    const isSqlOnly = t.layer === "gold" && sqlOnlyTables.has(t.name);
 
     return (
       <div
@@ -292,36 +313,47 @@ export function MedallionFlowCanvas({
           >
             {t.name.split(".")[1]}
           </span>
-          {isVectorized && (
+          {isVectorized ? (
             <span
               title="Sudah terindeks di Vector Store AI"
               className="shrink-0 text-[10px] font-medium px-1.5 py-0.5 rounded bg-[#e3f2ed] text-[#125142]"
             >
               Vector
             </span>
-          )}
+          ) : isSqlOnly ? (
+            <span
+              title="Dibaca langsung oleh Chatbot AI via SQL (tidak perlu Vector)"
+              className="shrink-0 text-[10px] font-medium px-1.5 py-0.5 rounded bg-[#edf0f2] text-[#364149]"
+            >
+              Query SQL
+            </span>
+          ) : null}
         </div>
         <div className="mt-1 flex items-center justify-between text-[12px] text-[var(--faint)] tabular-nums">
           <span>{t.rows.toLocaleString("id-ID")} baris</span>
           <span>{t.sizeMb.toFixed(2).replace(".", ",")} MB</span>
         </div>
 
-        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-          {actionLabel && onAction && (
-            <button
-              type="button"
-              disabled={busyAction || vectorBusy}
-              onClick={(e) => {
-                e.stopPropagation();
-                onAction();
-              }}
-              className="inline-flex items-center gap-1 h-6 px-2 rounded border border-[var(--control)] bg-[var(--ground)] text-[11px] font-medium text-[var(--text)] hover:border-[var(--accent)] hover:bg-[#f2f8f6] disabled:opacity-50 cursor-pointer"
-            >
-              <span>{actionLabel}</span>
-              <ArrowRight className="w-3 h-3" />
-            </button>
-          )}
-        </div>
+        {(actionLabel && onAction) || footerNote ? (
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+            {actionLabel && onAction ? (
+              <button
+                type="button"
+                disabled={busyAction || vectorBusy}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onAction();
+                }}
+                className="inline-flex items-center gap-1 h-6 px-2 rounded border border-[var(--control)] bg-[var(--ground)] text-[11px] font-medium text-[var(--text)] hover:border-[var(--accent)] hover:bg-[#f2f8f6] disabled:opacity-50 cursor-pointer"
+              >
+                <span>{actionLabel}</span>
+                <ArrowRight className="w-3 h-3" />
+              </button>
+            ) : (
+              <span className="text-[11px] text-[var(--faint)]">{footerNote}</span>
+            )}
+          </div>
+        ) : null}
       </div>
     );
   };
@@ -339,7 +371,7 @@ export function MedallionFlowCanvas({
         </div>
         <button
           type="button"
-          disabled={vectorBusy || busyAction || goldTables.length === 0}
+          disabled={vectorBusy || busyAction || vectorizableGoldTables.length === 0}
           onClick={() => runVisualVectorIndex()}
           className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-[var(--accent)] text-white text-[13px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer shrink-0"
         >
@@ -348,7 +380,7 @@ export function MedallionFlowCanvas({
           ) : (
             <Cpu className="w-3.5 h-3.5" />
           )}
-          <span>{vectorBusy ? "Meng-embed Gold..." : "Index Semua Gold ke Vector"}</span>
+          <span>{vectorBusy ? "Meng-embed Gold..." : "Index Gold ke Vector"}</span>
         </button>
       </div>
 
@@ -472,7 +504,9 @@ export function MedallionFlowCanvas({
           ) : (
             <div className="flex flex-col gap-2">
               {goldTables.map((t) =>
-                renderNodeCard(t, "Ke Vector", () => runVisualVectorIndex(t.name))
+                sqlOnlyTables.has(t.name)
+                  ? renderNodeCard(t, undefined, undefined, "Aktif via SQL Chatbot")
+                  : renderNodeCard(t, "Ke Vector", () => runVisualVectorIndex(t.name))
               )}
             </div>
           )}
@@ -566,6 +600,10 @@ export function MedallionFlowCanvas({
               Hanya tabel <strong>Gold</strong> yang dapat masuk ke Vector Store. Promosikan data ke Gold lalu klik <strong>Ke Vector</strong>.
             </p>
           )}
+
+          <p className="text-[11px] leading-4 text-[var(--faint)]">
+            Ringkasan &amp; dokumen (PDF/OCR/Web) masuk ke Vector; tabel rincian bertanda <strong>Query SQL</strong> dibaca langsung oleh AI via SQL.
+          </p>
 
           {/* Live Semantic Search Test */}
           <form onSubmit={handleVectorSearch} className="mt-auto pt-2 border-t border-[var(--rule)] flex gap-1.5">

@@ -729,6 +729,31 @@ class CloudVercelMode(Base):
         self.assertEqual(resp.status_code, 200)
         self.assertIn("no-store", resp.headers.get("cache-control", ""))
 
+    def test_sql_only_gold_tables_skipped_and_guarded(self):
+        cat = L.get_catalog()
+        L._write_iceberg_table(cat, "gold.apbd_opd_summary", pa.Table.from_pylist([{"nama_opd": "Dinas A", "alokasi_rp": 100}]))
+        L._write_iceberg_table(cat, "gold.dq_anomaly_audit", pa.Table.from_pylist([{"nama_opd": "Dinas A", "dq_flag": "OVERBUDGET"}]))
+        L._write_iceberg_table(cat, "gold.apbd_subkegiatan_summary", pa.Table.from_pylist([{"nama_opd": "Dinas A", "total_anggaran_rp": 100}]))
+
+        fake_embed = lambda chunks: [
+            {"chunk_id": f"c{i}", "source": c["source"], "layer": c["layer"], "text": c["text"], "embedding": [1.0, 0.0]}
+            for i, c in enumerate(chunks)
+        ]
+        with mock.patch.object(V, "_embed_chunks", fake_embed):
+            rebuilt = V.rebuild_all_vectors()
+        self.assertEqual(rebuilt["tablesIndexed"], ["gold.apbd_opd_summary"])
+        self.assertEqual(
+            rebuilt["skippedSqlTables"],
+            ["gold.apbd_subkegiatan_summary", "gold.dq_anomaly_audit"],
+        )
+        stats = V.get_vector_stats()
+        self.assertEqual(
+            set(stats["sqlOnlyTables"]),
+            {"gold.apbd_subkegiatan_summary", "gold.dq_anomaly_audit", "gold.ebudgeting_curated"},
+        )
+        with self.assertRaisesRegex(ValueError, "SQL"):
+            V.index_table_to_vectors("gold.apbd_subkegiatan_summary")
+
 
 if __name__ == "__main__":
     unittest.main()
