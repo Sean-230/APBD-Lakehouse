@@ -15,6 +15,16 @@ from pydantic import BaseModel, Field
 
 import blob_sync
 from chatbot import QuotaError, chat_with_lakehouse
+from glossary import (
+    delete_relation,
+    delete_term,
+    draft_glossary_from_text,
+    load_glossary,
+    reset_glossary,
+    update_glossary_settings,
+    upsert_relation,
+    upsert_term,
+)
 from vector_store import (
     clear_all_vectors,
     get_vector_stats,
@@ -374,3 +384,91 @@ def vector_delete_table(table_name: str):
         return {"status": "deleted", "table": clean, "vectorsRemoved": removed}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+class GlossaryRelationRequest(BaseModel):
+    id: str | None = None
+    leftTable: str
+    leftColumn: str = ""
+    rightTable: str
+    rightColumn: str = ""
+    relationType: str = "compare_only"
+    note: str = Field(default="", max_length=2000)
+
+
+class GlossaryTermRequest(BaseModel):
+    id: str | None = None
+    term: str = Field(max_length=200)
+    table: str = ""
+    column: str = ""
+    definition: str = Field(max_length=2000)
+    doNotConfuseWith: str = Field(default="", max_length=1000)
+
+
+class GlossarySettingsRequest(BaseModel):
+    strictJoinGuard: bool
+
+
+class GlossaryDraftRequest(BaseModel):
+    instruction: str = Field(max_length=1500)
+
+
+@app.get("/api/glossary")
+def glossary_get():
+    return load_glossary()
+
+
+@app.post("/api/glossary/relations")
+def glossary_save_relation(req: GlossaryRelationRequest):
+    try:
+        return upsert_relation(req.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/glossary/relations/{rel_id}")
+def glossary_remove_relation(rel_id: str):
+    try:
+        return delete_relation(rel_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/glossary/terms")
+def glossary_save_term(req: GlossaryTermRequest):
+    try:
+        return upsert_term(req.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/glossary/terms/{term_id}")
+def glossary_remove_term(term_id: str):
+    try:
+        return delete_term(term_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.put("/api/glossary/settings")
+def glossary_update_settings(req: GlossarySettingsRequest):
+    return update_glossary_settings(req.strictJoinGuard)
+
+
+@app.post("/api/glossary/draft")
+def glossary_draft(req: GlossaryDraftRequest):
+    try:
+        return draft_glossary_from_text(req.instruction)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except QuotaError as exc:
+        raise HTTPException(
+            status_code=429, detail="Kuota AI sedang penuh. Coba lagi sebentar atau isi form manual."
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Gagal membuat draft glossary: {exc}") from exc
+
+
+@app.post("/api/glossary/reset")
+def glossary_reset():
+    return reset_glossary()

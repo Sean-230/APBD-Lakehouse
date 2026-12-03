@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 
+from glossary import format_glossary_for_prompt, validate_chat_sql_relations
 from lakehouse import (
     get_catalog,
     get_catalog_summary,
@@ -194,6 +195,8 @@ H. Jangan pernah menyebut nama pejabat PPKm/PPK.
 
 {_source_block()}
 
+{format_glossary_for_prompt()}
+
 Cakupan silver.ebudgeting_rincian: {_ebudgeting_coverage(tables)}
 
 Pencarian dokumen: {vector_note}
@@ -259,6 +262,7 @@ def _run_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         }
     if name == "run_sql_query":
         query = str(args.get("query") or "").strip()
+        validate_chat_sql_relations(query)
         res = run_duckdb_sql(query, allowed_namespaces=CHAT_NAMESPACES)
         # Keep payload compact for LLM context
         return {

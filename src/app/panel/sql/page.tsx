@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { GlossaryPanel } from "@/components/GlossaryPanel";
 import { useLakehouse } from "@/components/LakehouseContext";
 import { executeSql, saveSqlAsGold, type SqlResponse } from "@/lib/api";
 
@@ -33,6 +34,7 @@ LIMIT 15;`,
 
 export default function SqlExplorerPage() {
   const { catalog, refreshAll } = useLakehouse();
+  const [activeTab, setActiveTab] = useState<"sql" | "glossary">("sql");
   const [sqlText, setSqlText] = useState(PRESETS[0].sql);
   const [result, setResult] = useState<SqlResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -97,31 +99,75 @@ export default function SqlExplorerPage() {
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
         <div>
           <h1 className="text-[22px] leading-7 font-semibold tracking-[-0.015em]">
-            SQL Explorer (DuckDB + Iceberg)
+            SQL Explorer &amp; Glossary AI
           </h1>
           <p className="mt-1 text-[14px] text-[var(--muted)]">
-            Eksekusi SQL baca (SELECT / WITH) langsung ke tabel Apache Iceberg yang terdaftar ({catalog.tables.length} tabel aktif).
+            Eksekusi SQL baca (SELECT / WITH) ke Apache Iceberg ({catalog.tables.length} tabel aktif) dan kelola relasi serta glossary agar AI tidak berhalusinasi.
           </p>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            disabled={!result}
-            onClick={exportCsv}
-            className="inline-flex items-center h-8 px-3 rounded-md border border-[var(--control)] bg-white text-[13px] font-medium hover:bg-[var(--raised)] disabled:opacity-50 cursor-pointer"
-          >
-            Export CSV
-          </button>
-          <button
-            type="button"
-            disabled={running}
-            onClick={handleRun}
-            className="inline-flex items-center h-8 px-3 rounded-md bg-[var(--primary)] text-[var(--primary-ink)] text-[13px] font-medium hover:bg-[#2a2d30] disabled:opacity-60 cursor-pointer"
-          >
-            {running ? "Menjalankan..." : "Jalankan Query"}
-          </button>
-        </div>
+        {activeTab === "sql" && (
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={!result}
+              onClick={exportCsv}
+              className="inline-flex items-center h-8 px-3 rounded-md border border-[var(--control)] bg-white text-[13px] font-medium hover:bg-[var(--raised)] disabled:opacity-50 cursor-pointer"
+            >
+              Export CSV
+            </button>
+            <button
+              type="button"
+              disabled={running}
+              onClick={handleRun}
+              className="inline-flex items-center h-8 px-3 rounded-md bg-[var(--primary)] text-[var(--primary-ink)] text-[13px] font-medium hover:bg-[#2a2d30] disabled:opacity-60 cursor-pointer"
+            >
+              {running ? "Menjalankan..." : "Jalankan Query"}
+            </button>
+          </div>
+        )}
       </div>
+
+      <div className="flex items-center gap-5 border-b border-[var(--border)]" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "sql"}
+          onClick={() => setActiveTab("sql")}
+          className={`pb-2.5 pt-1 -mb-px text-[14px] font-medium border-b-2 transition-colors cursor-pointer ${
+            activeTab === "sql"
+              ? "border-[var(--accent)] text-[var(--text)]"
+              : "border-transparent text-[var(--muted)] hover:text-[var(--text)]"
+          }`}
+        >
+          SQL Editor
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "glossary"}
+          onClick={() => setActiveTab("glossary")}
+          className={`pb-2.5 pt-1 -mb-px text-[14px] font-medium border-b-2 transition-colors cursor-pointer ${
+            activeTab === "glossary"
+              ? "border-[var(--accent)] text-[var(--text)]"
+              : "border-transparent text-[var(--muted)] hover:text-[var(--text)]"
+          }`}
+        >
+          Glossary &amp; Relasi AI
+        </button>
+      </div>
+
+      {activeTab === "glossary" ? (
+        <GlossaryPanel
+          tables={catalog.tables}
+          onTestSql={(nextSql) => {
+            setSqlText(nextSql);
+            setResult(null);
+            setError(null);
+            setActiveTab("sql");
+          }}
+        />
+      ) : (
+        <>
 
       <section className="bg-white border border-[var(--border)] rounded-lg p-5">
         <div className="flex items-center justify-between mb-3">
@@ -239,6 +285,8 @@ export default function SqlExplorerPage() {
           </div>
         )}
       </section>
+        </>
+      )}
     </>
   );
 }

@@ -27,7 +27,8 @@ log = logging.getLogger("suralake.blob_sync")
 MANIFEST_PATH = "state/manifest.json"
 BUNDLE_PREFIX = "state/bundles/"
 KEEP_BUNDLES = 3
-_SYNCED_NAMES = ("catalog.db", "iceberg", "vectors.parquet", "ingest_log.json")
+_DATA_NAMES = ("catalog.db", "iceberg", "vectors.parquet", "ingest_log.json")
+_SYNCED_NAMES = (*_DATA_NAMES, "glossary.json")
 _VERSION_FILE = ".blob_version"
 
 _state = threading.local()
@@ -130,8 +131,9 @@ def _blob_delete(pathnames: list[str]) -> None:
         vbs.delete_blob(pathnames)
 
 
-def _wipe_synced_files(warehouse_dir: Path) -> None:
-    for name in _SYNCED_NAMES:
+def _wipe_synced_files(warehouse_dir: Path, *, include_glossary: bool = False) -> None:
+    targets = _SYNCED_NAMES if include_glossary else _DATA_NAMES
+    for name in targets:
         p = warehouse_dir / name
         if p.is_dir():
             shutil.rmtree(p, ignore_errors=True)
@@ -224,6 +226,8 @@ def pull_if_newer(force: bool = False) -> bool:
             for name in _SYNCED_NAMES:
                 src = stage / name
                 dst = wdir / name
+                if name == "glossary.json" and not src.exists():
+                    continue
                 if dst.is_dir():
                     shutil.rmtree(dst, ignore_errors=True)
                 elif dst.exists():
@@ -249,7 +253,8 @@ def push_warehouse(empty: bool = False) -> str | None:
         wdir = L.WAREHOUSE_DIR
         version = f"{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}"
 
-        if empty:
+        glossary_file = wdir / "glossary.json"
+        if empty and not glossary_file.exists():
             manifest = {
                 "version": version,
                 "bundlePath": None,
@@ -271,6 +276,7 @@ def push_warehouse(empty: bool = False) -> str | None:
                 (L.ICEBERG_DIR, "iceberg"),
                 (V.VECTOR_STORE_PATH, "vectors.parquet"),
                 (L.INGEST_LOG_PATH, "ingest_log.json"),
+                (glossary_file, "glossary.json"),
             )
             for src_path, arcname in candidates:
                 if src_path.exists():

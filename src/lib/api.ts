@@ -461,3 +461,127 @@ export async function deleteVectors(tableName?: string) {
   if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
   return data;
 }
+
+export type GlossaryRelationType = "compare_only" | "allow_join" | "forbid_join";
+
+export interface GlossaryRelation {
+  id: string;
+  leftTable: string;
+  leftColumn: string;
+  rightTable: string;
+  rightColumn: string;
+  relationType: GlossaryRelationType;
+  note: string;
+}
+
+export interface GlossaryTerm {
+  id: string;
+  term: string;
+  table: string;
+  column: string;
+  definition: string;
+  doNotConfuseWith: string;
+}
+
+export interface GlossaryResponse {
+  version: number;
+  strictJoinGuard: boolean;
+  relations: GlossaryRelation[];
+  terms: GlossaryTerm[];
+}
+
+export interface GlossaryDraftResponse {
+  kind: "relation" | "term";
+  model: string;
+  warnings: string[];
+  relation: Omit<GlossaryRelation, "id">;
+  term: Omit<GlossaryTerm, "id">;
+}
+
+export async function fetchGlossary(): Promise<GlossaryResponse> {
+  const res = await fetch("/api/glossary", { cache: "no-store" });
+  const data = await parseApiJson(res);
+  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+  return data;
+}
+
+export async function saveGlossaryRelation(
+  payload: Omit<GlossaryRelation, "id"> & { id?: string }
+): Promise<{ relation: GlossaryRelation; glossary: GlossaryResponse }> {
+  const res = await fetch("/api/glossary/relations", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await parseApiJson(res);
+  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+  return data;
+}
+
+export async function deleteGlossaryRelation(
+  relId: string
+): Promise<{ deletedId: string; glossary: GlossaryResponse }> {
+  const res = await fetch(`/api/glossary/relations/${encodeURIComponent(relId)}`, {
+    method: "DELETE",
+  });
+  const data = await parseApiJson(res);
+  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+  return data;
+}
+
+export async function saveGlossaryTerm(
+  payload: Omit<GlossaryTerm, "id"> & { id?: string }
+): Promise<{ term: GlossaryTerm; glossary: GlossaryResponse }> {
+  const res = await fetch("/api/glossary/terms", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await parseApiJson(res);
+  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+  return data;
+}
+
+export async function deleteGlossaryTerm(
+  termId: string
+): Promise<{ deletedId: string; glossary: GlossaryResponse }> {
+  const res = await fetch(`/api/glossary/terms/${encodeURIComponent(termId)}`, {
+    method: "DELETE",
+  });
+  const data = await parseApiJson(res);
+  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+  return data;
+}
+
+export async function updateGlossarySettings(
+  strictJoinGuard: boolean
+): Promise<{ glossary: GlossaryResponse }> {
+  const res = await fetch("/api/glossary/settings", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ strictJoinGuard }),
+  });
+  const data = await parseApiJson(res);
+  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+  return data;
+}
+
+export async function draftGlossaryFromText(
+  instruction: string
+): Promise<GlossaryDraftResponse> {
+  const res = await fetch("/api/glossary/draft", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ instruction }),
+  });
+  const data = await parseApiJson(res);
+  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+  return data;
+}
+
+export async function resetGlossary(): Promise<{ glossary: GlossaryResponse }> {
+  const res = await fetch("/api/glossary/reset", { method: "POST" });
+  const data = await parseApiJson(res);
+  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+  return data;
+}

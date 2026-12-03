@@ -1199,7 +1199,10 @@ def reset_warehouse() -> dict[str, Any]:
     with blob_sync.synced_mutation(empty_after=True):
         if WAREHOUSE_DIR.exists():
             # Remove children instead of the mount directory itself (safe with mounted volumes).
+            # Keep custom glossary rules intact across warehouse resets.
             for child in list(WAREHOUSE_DIR.iterdir()):
+                if child.name in ("glossary.json", ".blob_version"):
+                    continue
                 if child.is_dir():
                     shutil.rmtree(child)
                 else:

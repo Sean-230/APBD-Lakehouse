@@ -757,5 +757,169 @@ class CloudVercelMode(Base):
             V.index_table_to_vectors("gold.apbd_subkegiatan_summary")
 
 
+class GlossaryEngine(Base):
+    def setUp(self):
+        super().setUp()
+        import glossary as G
+
+        G.glossary_path().unlink(missing_ok=True)
+
+    def tearDown(self):
+        import glossary as G
+
+        G.glossary_path().unlink(missing_ok=True)
+
+    def test_glossary_default_crud_and_reset(self):
+        import glossary as G
+
+        default_g = G.load_glossary()
+        self.assertTrue(default_g["strictJoinGuard"])
+        self.assertGreaterEqual(len(default_g["relations"]), 3)
+        self.assertGreaterEqual(len(default_g["terms"]), 4)
+
+        rel_res = G.upsert_relation(
+            {
+                "leftTable": "gold.data_a",
+                "leftColumn": "kode",
+                "rightTable": "gold.data_b",
+                "rightColumn": "kode_x",
+                "relationType": "allow_join",
+                "note": "Gabung berdasarkan kode.",
+            }
+        )
+        rel_id = rel_res["relation"]["id"]
+        self.assertEqual(G.load_glossary()["relations"][0]["id"], rel_id)
+
+        term_res = G.upsert_term(
+            {
+                "term": "PAD Kota",
+                "table": "gold.data_a",
+                "column": "nilai",
+                "definition": "Pendapatan asli daerah murni.",
+                "doNotConfuseWith": "Belanja Bapenda",
+            }
+        )
+        term_id = term_res["term"]["id"]
+        self.assertIn("PAD Kota", G.format_glossary_for_prompt())
+
+        G.delete_relation(rel_id)
+        G.delete_term(term_id)
+        self.assertEqual(len(G.load_glossary()["relations"]), len(default_g["relations"]))
+
+        G.update_glossary_settings(False)
+        self.assertFalse(G.load_glossary()["strictJoinGuard"])
+        G.reset_glossary()
+        self.assertTrue(G.load_glossary()["strictJoinGuard"])
+
+    def test_glossary_strict_join_guard_blocks_unregistered_and_forbidden(self):
+        import glossary as G
+
+        # Registered default relation works cleanly
+        G.validate_chat_sql_relations(
+            "SELECT * FROM silver.monitoring_pekerjaan m JOIN silver.ebudgeting_rincian e ON m.kode_sub_kegiatan = e.kode_sub_kegiatan"
+        )
+        # Single-table query always works cleanly
+        G.validate_chat_sql_relations("SELECT * FROM gold.apbd_opd_summary WHERE nama_opd = 'gold.fake_table'")
+
+        # Unregistered pair blocked under strictJoinGuard=True
+        with self.assertRaisesRegex(ValueError, "belum memiliki relasi resmi"):
+            G.validate_chat_sql_relations(
+                "SELECT * FROM gold.apbd_opd_summary a JOIN gold.custom_pendapatan b ON a.nama_opd = b.unit"
+            )
+
+        # Explicitly forbidden pair blocked even when strictJoinGuard=False
+        G.update_glossary_settings(False)
+        G.upsert_relation(
+            {
+                "leftTable": "gold.apbd_opd_summary",
+                "rightTable": "gold.custom_pendapatan",
+                "relationType": "forbid_join",
+                "note": "Belanja vs pendapatan adalah sumber terpisah.",
+            }
+        )
+        with self.assertRaisesRegex(ValueError, "Dilarang oleh Glossary"):
+            G.validate_chat_sql_relations(
+                "SELECT * FROM gold.apbd_opd_summary a JOIN gold.custom_pendapatan b ON a.nama_opd = b.unit"
+            )
+
+    def test_glossary_preserved_on_warehouse_reset(self):
+        import glossary as G
+
+        G.upsert_term(
+            {
+                "term": "Aturan Custom Reset",
+                "definition": "Harus tetap ada walau warehouse dikosongkan.",
+            }
+        )
+        L.reset_warehouse()
+        loaded = G.load_glossary()
+        self.assertTrue(any(t["term"] == "Aturan Custom Reset" for t in loaded["terms"]))
+
+    def test_glossary_draft_validates_against_real_catalog(self):
+        import glossary as G
+
+        cat = L.get_catalog()
+        L._write_iceberg_table(cat, "silver.tbl_a", pa.Table.from_pylist([{"kode_unit": "01"}]))
+        L._write_iceberg_table(cat, "silver.tbl_b", pa.Table.from_pylist([{"kode_b": "01"}]))
+
+        fake_reply = json.dumps(
+            {
+                "kind": "relation",
+                "relation": {
+                    "leftTable": "silver.tbl_a",
+                    "leftColumn": "kode_unit",
+                    "rightTable": "silver.tbl_b",
+                    "rightColumn": "kolom_halusinasi",
+                    "relationType": "compare_only",
+                    "note": "Bandingkan per unit.",
+                },
+                "term": {},
+                "warnings": [],
+            }
+        )
+        with mock.patch.object(chatbot, "_get_llm_config", return_value=("k", ["m"])), mock.patch.object(
+            chatbot, "_call_llm", return_value=({"choices": [{"message": {"content": fake_reply}}]}, "m")
+        ):
+            draft = G.draft_glossary_from_text("Hubungkan tbl_a dengan tbl_b")
+
+        self.assertEqual(draft["kind"], "relation")
+        self.assertEqual(draft["relation"]["leftColumn"], "kode_unit")
+        self.assertEqual(draft["relation"]["rightColumn"], "")
+        self.assertTrue(any("kolom_halusinasi" in w for w in draft["warnings"]))
+
+    def test_glossary_api_endpoints(self):
+        from fastapi.testclient import TestClient
+        import main
+
+        client = TestClient(main.app)
+        g0 = client.get("/api/glossary")
+        self.assertEqual(g0.status_code, 200)
+        self.assertIn("relations", g0.json())
+
+        r_add = client.post(
+            "/api/glossary/terms",
+            json={
+                "term": "Tes API",
+                "table": "",
+                "column": "",
+                "definition": "Definisi lewat endpoint.",
+                "doNotConfuseWith": "Hal lain",
+            },
+        )
+        self.assertEqual(r_add.status_code, 200)
+        tid = r_add.json()["term"]["id"]
+
+        r_set = client.put("/api/glossary/settings", json={"strictJoinGuard": False})
+        self.assertEqual(r_set.status_code, 200)
+        self.assertFalse(r_set.json()["glossary"]["strictJoinGuard"])
+
+        r_del = client.delete(f"/api/glossary/terms/{tid}")
+        self.assertEqual(r_del.status_code, 200)
+
+        r_rst = client.post("/api/glossary/reset")
+        self.assertEqual(r_rst.status_code, 200)
+        self.assertTrue(r_rst.json()["glossary"]["strictJoinGuard"])
+
+
 if __name__ == "__main__":
     unittest.main()
